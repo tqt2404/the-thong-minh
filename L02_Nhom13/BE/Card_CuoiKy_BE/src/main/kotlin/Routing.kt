@@ -38,5 +38,6 @@ fun Application.configureRouting() {
         paymentRoutes()
         updatePinRoutes()
         cardAuthRoutes()
+        parkRoutes()
     }
 }
