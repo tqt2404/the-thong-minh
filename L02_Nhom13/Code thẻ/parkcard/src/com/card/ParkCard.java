@@ -17,7 +17,7 @@ import javacard.security.Signature;
 import javacard.security.RandomData;
 
 public class ParkCard extends Applet implements ExtendedLength {
-    public static final byte NUMBER_RETRY = 5;
+    public static final byte NUMBER_RETRY = 3;
     public static final byte ROLE_ADMIN = (byte) 0x01;
     public static final short SW_PIN_SAME_AS_OLD = (short) 0x6A80;
     
