@@ -21,8 +21,12 @@ import utils.CardManager
 import java.util.Base64
 
 @Composable
-fun UserUpdatePinScreen(navigator: Navigator, repository: CardRepository) {
-    var currentPin by remember { mutableStateOf("") }
+fun UserUpdatePinScreen(
+    navigator: Navigator,
+    repository: CardRepository,
+    forceFirstTime: Boolean = false
+) {
+    var currentPin by remember { mutableStateOf(if (forceFirstTime) "123456" else "") }
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
@@ -36,87 +40,65 @@ fun UserUpdatePinScreen(navigator: Navigator, repository: CardRepository) {
             errorText = null
             successText = null
             try {
-                // Validate input
-                if (currentPin.length !in 4..6) {
-                    errorText = "PIN hiện tại phải từ 4-6 số"
-                    return@launch
-                }
-                if (newPin.length !in 4..6) {
-                    errorText = "PIN mới phải từ 4-6 số"
+                if (currentPin.length !in 4..6 || newPin.length !in 4..6 || confirmPin.length !in 4..6) {
+                    errorText = "PIN phải từ 4-6 số!"
                     return@launch
                 }
                 if (newPin != confirmPin) {
-                    errorText = "PIN mới không khớp!"
+                    errorText = "PIN mới và xác nhận không khớp!"
                     return@launch
                 }
                 if (currentPin == newPin) {
                     errorText = "PIN mới phải khác PIN hiện tại!"
                     return@launch
                 }
+                if (forceFirstTime && newPin == "123456") {
+                    errorText = "Không được dùng lại PIN mặc định 123456!"
+                    return@launch
+                }
+
+                val verifyResult = withContext(Dispatchers.IO) {
+                    CardManager.verifyPIN(currentPin)
+                }
+                if (!verifyResult.first) {
+                    val tries = verifyResult.second
+                    errorText = if (tries == 0) "Thẻ đã bị khóa!" else "PIN hiện tại sai! Còn $tries lần thử"
+                    return@launch
+                }
 
                 withContext(Dispatchers.IO) {
-                    // 1. Verify current PIN first
-                    val verifyResult = CardManager.verifyPIN(currentPin)
-                    if (!verifyResult.first) {
-                        val tries = verifyResult.second
-                        errorText = if (tries == 0) {
-                            "Thẻ đã bị khóa!"
-                        } else {
-                            "PIN hiện tại sai! Còn $tries lần thử"
-                        }
-                        return@withContext
-                    }
-
-                    println("✓ Current PIN verified")
-
-                    // 2. Get DATABASE ID
                     val dbId = CardManager.getDatabaseId()
-                    println("Database ID: $dbId")
-
-                    // 3. Create update PIN message
                     val timestamp = System.currentTimeMillis()
                     val txMessage = "update_pin:$dbId:$newPin:$timestamp"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
-
-                    println("Transaction message: $txMessage")
-
-                    // Debug hash
-                    println("=== CLIENT SIGN DEBUG ===")
-                    println("Message bytes: ${txMessageBytes.joinToString(" ") { "%02X".format(it) }}")
-                    println("Message length: ${txMessageBytes.size}")
-                    val testHash = java.security.MessageDigest.getInstance("SHA-1")
-                    val clientHash = testHash.digest(txMessageBytes)
-                    println("Client computed SHA-1: ${clientHash.joinToString("") { "%02X".format(it) }}")
-                    println("========================")
-
-                    // 4. Sign with card
                     val cardSignature = CardManager.signDataWithCard(txMessageBytes)
-                    println("Card signature length: ${cardSignature.size}")
+                    val msgB64 = Base64.getEncoder().encodeToString(txMessageBytes)
+                    val sigB64 = Base64.getEncoder().encodeToString(cardSignature)
 
-                    // 5. Send to backend for verification (CHỈ XÁC THỰC, KHÔNG LẤY SIGNATURE)
                     val response = repository.verifyUpdatePin(
                         cardId = dbId,
                         newPin = newPin,
-                        message = Base64.getEncoder().encodeToString(txMessageBytes),
-                        signature = Base64.getEncoder().encodeToString(cardSignature)
+                        message = msgB64,
+                        signature = sigB64
                     )
-
                     if (!response.success) {
                         throw Exception("Backend verification failed")
                     }
 
-                    println("✓ Backend verification success (USER MODE)")
-
-                    // 6. Update PIN on card TRỰC TIẾP (KHÔNG CẦN BACKEND SIGNATURE)
                     CardManager.updatePinOnCardDirect(newPin)
+                    dbId.toIntOrNull()?.let { id ->
+                        repository.markPinChanged(id, newPin, msgB64, sigB64)
+                    }
+                }
 
-                    // Update UI
+                if (forceFirstTime) {
+                    navigator.navigateTo(Screen.ViewInfo)
+                } else {
                     successText = "Đổi PIN thành công!\nVui lòng sử dụng PIN mới từ lần sau"
                     currentPin = ""
                     newPin = ""
                     confirmPin = ""
                 }
-
             } catch (e: Exception) {
                 errorText = "Lỗi đổi PIN: ${e.message}"
                 e.printStackTrace()
@@ -127,51 +109,51 @@ fun UserUpdatePinScreen(navigator: Navigator, repository: CardRepository) {
     }
 
     FeatureScreenTemplate(
-        title = "Đổi PIN",
-        description = "Thay đổi mã PIN của thẻ",
-        onBack = { navigator.navigateTo(Screen.FeatureMenu) },
+        title = if (forceFirstTime) "Bắt buộc đổi PIN lần đầu" else "Đổi PIN",
+        description = if (forceFirstTime) "Vui lòng đổi từ PIN mặc định 123456 sang PIN bảo mật của riêng bạn" else "Thay đổi mã PIN của thẻ",
+        onBack = { if (!forceFirstTime) navigator.navigateTo(Screen.FeatureMenu) },
         gradientColor = Color(0xFF06B6D4),
         content = {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 ui.AppCard(modifier = Modifier.width(480.dp)) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            "Cập nhật mã PIN",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ui.ParkColors.TextPrimary,
-                            modifier = Modifier.padding(bottom = 20.dp)
-                        )
+                        if (forceFirstTime) {
+                            ui.StatusBanner("Bạn đang dùng PIN mặc định 123456. Hãy đổi PIN mới để tiếp tục sử dụng thẻ!", isError = true)
+                            Spacer(modifier = Modifier.height(14.dp))
+                        } else {
+                            Text(
+                                "Cập nhật mã PIN",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ui.ParkColors.TextPrimary,
+                                modifier = Modifier.padding(bottom = 20.dp)
+                            )
 
-                        OutlinedTextField(
-                            value = currentPin,
-                            onValueChange = {
-                                if (it.all { c -> c.isDigit() } && it.length <= 6) currentPin = it
-                            },
-                            label = { Text("PIN hiện tại") },
-                            placeholder = { Text("Nhập 4-6 số") },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ui.lightTextFieldColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation()
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
+                            OutlinedTextField(
+                                value = currentPin,
+                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) currentPin = it },
+                                label = { Text("PIN hiện tại") },
+                                placeholder = { Text("Nhập 4-6 số") },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ui.lightTextFieldColors(),
+                                shape = RoundedCornerShape(10.dp),
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation()
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
 
                         OutlinedTextField(
                             value = newPin,
-                            onValueChange = {
-                                if (it.all { c -> c.isDigit() } && it.length <= 6) newPin = it
-                            },
-                            label = { Text("PIN mới") },
-                            placeholder = { Text("Nhập 4-6 số") },
+                            onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) newPin = it },
+                            label = { Text("PIN mới (4-6 số)") },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ui.lightTextFieldColors(),
                             shape = RoundedCornerShape(10.dp),
@@ -183,11 +165,8 @@ fun UserUpdatePinScreen(navigator: Navigator, repository: CardRepository) {
 
                         OutlinedTextField(
                             value = confirmPin,
-                            onValueChange = {
-                                if (it.all { c -> c.isDigit() } && it.length <= 6) confirmPin = it
-                            },
+                            onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) confirmPin = it },
                             label = { Text("Xác nhận PIN mới") },
-                            placeholder = { Text("Nhập lại PIN mới") },
                             modifier = Modifier.fillMaxWidth(),
                             colors = ui.lightTextFieldColors(),
                             shape = RoundedCornerShape(10.dp),
@@ -195,64 +174,19 @@ fun UserUpdatePinScreen(navigator: Navigator, repository: CardRepository) {
                             visualTransformation = PasswordVisualTransformation()
                         )
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
 
-                        if (errorText != null) {
-                            Card(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                backgroundColor = Color(0xFFF87171).copy(alpha = 0.1f),
-                                elevation = 0.dp
-                            ) {
-                                Text(
-                                    errorText!!,
-                                    color = Color(0xFFF87171),
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
+                        ui.StatusBanner(errorText, isError = true)
+                        ui.StatusBanner(successText)
+                        if (errorText != null || successText != null) Spacer(modifier = Modifier.height(12.dp))
 
-                        if (successText != null) {
-                            Card(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                backgroundColor = Color(0xFF10B981).copy(alpha = 0.1f),
-                                elevation = 0.dp
-                            ) {
-                                Text(
-                                    successText!!,
-                                    color = Color(0xFF10B981),
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(12.dp)
-                                )
-                            }
-                        }
-
-                        Button(
+                        ui.PrimaryButton(
+                            text = if (forceFirstTime) "Xác nhận đổi PIN & Tiếp tục" else "Đổi PIN",
                             onClick = doUpdatePin,
-                            modifier = Modifier.fillMaxWidth().height(50.dp),
-                            colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF06B6D4)),
-                            shape = RoundedCornerShape(12.dp),
-                            enabled = !isLoading &&
-                                    currentPin.length in 4..6 &&
-                                    newPin.length in 4..6 &&
-                                    confirmPin.length in 4..6
-                        ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    color = Color.White
-                                )
-                            } else {
-                                Text(
-                                    "Đổi PIN",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
+                            enabled = !isLoading && currentPin.length in 4..6 && newPin.length in 4..6 && confirmPin.length in 4..6,
+                            isLoading = isLoading,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

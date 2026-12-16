@@ -108,76 +108,55 @@ fun PayMonthlyTicketScreen(navigator: Navigator, repository: CardRepository) {
                     return@launch
                 }
 
-                withContext(Dispatchers.IO) {
-                    // 1. Get DATABASE ID
+                val newBalance = balance - paymentAmount
+                val currentDate = LocalDate.now()
+                val newExpiryDate = currentDate.plusMonths(selectedPackage.months.toLong())
+                val expiryDateForCard = newExpiryDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+                val expiryDateDisplay = newExpiryDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+
+                val (dbIdStr, msgB64, sigB64) = withContext(Dispatchers.IO) {
                     val dbId = CardManager.getDatabaseId()
-                    println("Database ID: $dbId")
-
-                    // 2. Calculate new balance
-                    val newBalance = balance - paymentAmount
-
-                    // 3. Create transaction message
                     val timestamp = System.currentTimeMillis()
                     val txMessage = "pay:$dbId:$paymentAmount:$timestamp"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
-
-                    println("Transaction message: $txMessage")
-                    println("=== CLIENT SIGN DEBUG ===")
-                    println("Message bytes: ${txMessageBytes.joinToString(" ") { "%02X".format(it) }}")
-                    println("Message length: ${txMessageBytes.size}")
-                    val testHash = java.security.MessageDigest.getInstance("SHA-1")
-                    val clientHash = testHash.digest(txMessageBytes)
-                    println("Client computed SHA-1: ${clientHash.joinToString("") { "%02X".format(it) }}")
-                    println("========================")
-
-                    // 4. Sign with card
                     val cardSignature = CardManager.signDataWithCard(txMessageBytes)
-                    println("Card signature length: ${cardSignature.size}")
+                    val msgEncoded = Base64.getEncoder().encodeToString(txMessageBytes)
+                    val sigEncoded = Base64.getEncoder().encodeToString(cardSignature)
 
-                    // 5. Send to backend for verification
                     val response = repository.verifyPayment(
                         cardId = dbId,
                         amount = paymentAmount,
                         newBalance = newBalance,
-                        message = Base64.getEncoder().encodeToString(txMessageBytes),
-                        signature = Base64.getEncoder().encodeToString(cardSignature)
+                        message = msgEncoded,
+                        signature = sigEncoded
                     )
-
                     if (!response.success) {
                         throw Exception("Backend verification failed")
                     }
 
-                    println("Backend verification success")
-
-                    // 6. CẬP NHẬT TIỀN TRỰC TIẾP (không cần backend signature)
                     CardManager.updateMoneyOnCardDirect(newBalance.toString())
-
-                    // 7. Calculate new expiry date
-                    val currentDate = LocalDate.now()
-                    val newExpiryDate = currentDate.plusMonths(selectedPackage.months.toLong())
-
-                    // Format for card (yyyy-MM-dd)
-                    val cardDateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-                    val expiryDateForCard = newExpiryDate.format(cardDateFormatter)
-
-                    // Format for display (dd/MM/yyyy)
-                    val displayDateFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy")
-                    val expiryDateDisplay = newExpiryDate.format(displayDateFormatter)
-
-                    println("Updating expiry date to: $expiryDateForCard")
-
-                    // 8. Update expiry date on card (NO AUTHORIZATION REQUIRED)
                     CardManager.updateExpiredOnCard(expiryDateForCard)
-
-                    // Update UI
-                    currentBalance = newBalance
-                    currentExpiry = expiryDateForCard
-                    isExpired = false
-                    successText = "Thanh toán thành công gói ${selectedPackage.name}!\n" +
-                            "Số tiền: ${selectedPackage.displayPrice}\n" +
-                            "Số dư mới: ${newBalance} VNĐ\n" +
-                            "Hạn mới: ${expiryDateDisplay}"
+                    Triple(dbId, msgEncoded, sigEncoded)
                 }
+
+                dbIdStr.toIntOrNull()?.let { id ->
+                    repository.buyMonthlyPass(
+                        cardId = id,
+                        amount = paymentAmount,
+                        expiredDate = expiryDateForCard,
+                        months = selectedPackage.months,
+                        message = msgB64,
+                        signature = sigB64
+                    )
+                }
+
+                currentBalance = newBalance
+                currentExpiry = expiryDateForCard
+                isExpired = false
+                successText = "Thanh toán thành công gói ${selectedPackage.name}!\n" +
+                        "Số tiền: ${selectedPackage.displayPrice}\n" +
+                        "Số dư mới: ${formatVnAmount(newBalance.toString())}\n" +
+                        "Hạn mới: $expiryDateDisplay"
 
             } catch (e: Exception) {
                 errorText = "Lỗi thanh toán: ${e.message}"
@@ -282,7 +261,7 @@ fun PayMonthlyTicketScreen(navigator: Navigator, repository: CardRepository) {
                                 CircularProgressIndicator(modifier = Modifier.size(32.dp))
                             } else {
                                 Text(
-                                    "${formatVnAmount(currentBalance.toString()) ?: 0} VNĐ",
+                                    formatVnAmount(currentBalance?.toString() ?: "0"),
                                     fontSize = 32.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF10B981)

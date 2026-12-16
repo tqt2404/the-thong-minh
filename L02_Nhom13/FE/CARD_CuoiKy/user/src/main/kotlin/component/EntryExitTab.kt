@@ -1,29 +1,38 @@
 package component
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import data.api.GameDTO
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.ParkColors
 import utils.CardManager
 import utils.calculateParkFee
+import utils.formatVnAmount
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.*
+import java.util.Base64
 
 @Composable
 fun EntryExitTab(repository: CardRepository) {
@@ -38,53 +47,39 @@ fun EntryExitTab(repository: CardRepository) {
     var showPinDialog by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
-    var triesRemaining by remember { mutableStateOf<Int?>(null) }
     var isCardBlocked by remember { mutableStateOf(false) }
+
+    // Chuyển sang màn hình riêng chỉ có Trò chơi sau khi vào được cổng
+    var showGamesScreen by remember { mutableStateOf(false) }
+    var games by remember { mutableStateOf<List<GameDTO>>(emptyList()) }
+    var gameToPlayConfirm by remember { mutableStateOf<GameDTO?>(null) }
+    var gamePin by remember { mutableStateOf("") }
+    var gamePinError by remember { mutableStateOf<String?>(null) }
+    var isSessionPinVerified by remember { mutableStateOf(false) }
+
     val scope = rememberCoroutineScope()
 
-    // Auto-check card state on mount
     LaunchedEffect(Unit) {
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    // 1. Kiểm tra khóa thẻ (giữ nguyên)
-                    isCardBlocked = CardManager.isCardBlocked()
-
-                    // 2. SỬA ĐOẠN NÀY: Thay vì getCardInfo(), gọi getCardExpiryDate()
-                    // Vì getCardInfo bị chặn bởi PIN, còn hàm này thì không.
-                    val expiryStr = CardManager.getCardExpiryDate()
-
-                    println("Expiry date from card: $expiryStr") // Log để debug
-
-                    if (!expiryStr.isNullOrEmpty() && expiryStr != "0") {
-                        // Check monthly pass logic (Giữ nguyên)
-                        try {
-                            // Đảm bảo định dạng yyyy-MM-dd
-                            val expiryDate = LocalDate.parse(expiryStr, DateTimeFormatter.ofPattern("yyyy-MM-dd"))
-                            val today = LocalDate.now()
-                            hasMonthlyPass = !today.isAfter(expiryDate)
-                        } catch (e: Exception) {
-                            println("Date parse error: ${e.message}")
-                            hasMonthlyPass = false
-                        }
-                    } else {
-                        hasMonthlyPass = false
-                    }
-
-                    // 3. Get entry state (Giữ nguyên - hàm này cũng không cần PIN)
-                    val (inside, entryTimestamp) = CardManager.getEntryState()
-                    isInside = inside
-                    if (inside && entryTimestamp > 0) {
-                        entryTime = LocalDateTime.ofInstant(
-                            Instant.ofEpochMilli(entryTimestamp),
-                            ZoneId.systemDefault()
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        val (blocked, expiryStr, statePair) = withContext(Dispatchers.IO) {
+            val b = runCatching { CardManager.isCardBlocked() }.getOrDefault(false)
+            val exp = runCatching { CardManager.getCardExpiryDate() }.getOrNull()
+            val st = runCatching { CardManager.getEntryState() }.getOrDefault(Pair(false, 0L))
+            Triple(b, exp, st)
         }
+        isCardBlocked = blocked
+        hasMonthlyPass = if (!expiryStr.isNullOrEmpty() && expiryStr != "0" && expiryStr.trim() != "-") {
+            runCatching {
+                val expiryDate = LocalDate.parse(expiryStr.trim().take(10), DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+                !LocalDate.now().isAfter(expiryDate)
+            }.getOrDefault(false)
+        } else false
+
+        isInside = statePair.first
+        if (statePair.first && statePair.second > 0) {
+            entryTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(statePair.second), ZoneId.systemDefault())
+        }
+
+        repository.getActiveGames().onSuccess { games = it }
     }
 
     val handleEntry: () -> Unit = {
@@ -93,47 +88,58 @@ fun EntryExitTab(repository: CardRepository) {
             errorMessage = null
             successMessage = null
             try {
-                // ✅ KIỂM TRA THẺ BỊ KHÓA TRƯỚC KHI VÀO KHU VUI CHƠI
-                val blocked = withContext(Dispatchers.IO) {
-                    CardManager.isCardBlocked()
-                }
-
+                val blocked = withContext(Dispatchers.IO) { CardManager.isCardBlocked() }
                 if (blocked) {
                     isCardBlocked = true
-                    errorMessage = "🔒 Thẻ đã bị khóa do nhập sai PIN quá số lần cho phép!\n" +
-                            "Vui lòng liên hệ quản trị viên để mở khóa thẻ."
-                    isLoading = false
+                    errorMessage = "🔒 Thẻ đã bị khóa do nhập sai PIN quá số lần cho phép!"
                     return@launch
                 }
 
-                // Kiểm tra hạn vé tháng
-                var isPassValid = false
-                try {
-                    val expiryStr = withContext(Dispatchers.IO) { CardManager.getCardExpiryDate() }
-                    if (!expiryStr.isNullOrEmpty() && expiryStr != "0" && expiryStr.trim() != "-") {
-                        val expiryDate = LocalDate.parse(expiryStr.trim(), DateTimeFormatter.ofPattern("yyyy-MM-dd"))
-                        isPassValid = !LocalDate.now().isAfter(expiryDate)
-                    }
-                } catch (_: Exception) {
-                    isPassValid = false
-                }
+                val expiryStr = withContext(Dispatchers.IO) { CardManager.getCardExpiryDate() }
+                val isPassValid = if (!expiryStr.isNullOrEmpty() && expiryStr != "0" && expiryStr.trim() != "-") {
+                    runCatching {
+                        val expiryDate = LocalDate.parse(expiryStr.trim().take(10), DateTimeFormatter.ofPattern("yyyy-MM-dd"))
+                        !LocalDate.now().isAfter(expiryDate)
+                    }.getOrDefault(false)
+                } else false
                 hasMonthlyPass = isPassValid
 
                 if (isPassValid) {
-                    val timestamp = System.currentTimeMillis()
+                    val (dbIdInt, msgB64, sigB64) = withContext(Dispatchers.IO) {
+                        if (!isSessionPinVerified) CardManager.verifySystemSecret()
+                        val dbIdStr = CardManager.getDatabaseId()
+                        val id = dbIdStr.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ")
+                        val txMsg = "gate_in:$dbIdStr:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                        val sig = CardManager.signDataWithCard(txMsg)
+                        Triple(
+                            id,
+                            Base64.getEncoder().encodeToString(txMsg),
+                            Base64.getEncoder().encodeToString(sig)
+                        )
+                    }
+
+                    val gateRes = repository.gateEntry(
+                        cardId = dbIdInt,
+                        feeCharged = 0L,
+                        isMonthlyPass = true,
+                        message = msgB64,
+                        signature = sigB64
+                    ).getOrThrow()
+                    if (!gateRes.success) throw Exception(gateRes.message)
+
                     val success = withContext(Dispatchers.IO) {
-                        CardManager.entryGate(timestamp)
+                        CardManager.entryGate(System.currentTimeMillis())
                     }
                     if (success) {
                         isInside = true
                         entryTime = LocalDateTime.now()
                         val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
-                        successMessage = "✅ Vào khu vui chơi thành công lúc ${entryTime!!.format(formatter)}\n🎫 Vé tháng - Miễn phí"
+                        successMessage = "✅ Vào khu vui chơi thành công lúc ${entryTime!!.format(formatter)} (Vé tháng - Miễn phí)"
+                        showGamesScreen = true
                     } else {
                         errorMessage = "❌ Thẻ đã ở trong khu vui chơi!"
                     }
                 } else {
-                    // Không có vé tháng -> tính phí theo thời gian hiện tại và hiện pop-up thanh toán
                     pendingFee = calculateParkFee(LocalDateTime.now())
                     showPaymentDialog = true
                 }
@@ -151,438 +157,439 @@ fun EntryExitTab(repository: CardRepository) {
             errorMessage = null
             successMessage = null
             try {
-                withContext(Dispatchers.IO) {
-                    val (inside, _) = CardManager.getEntryState()
-                    if (!inside) {
-                        errorMessage = "❌ Thẻ chưa vào khu vui chơi!"
-                        return@withContext
+                val (inside, dbIdInt, msgB64, sigB64) = withContext(Dispatchers.IO) {
+                    val (ins, _) = CardManager.getEntryState()
+                    if (!ins) {
+                        listOf(false, null, null, null)
+                    } else {
+                        if (!isSessionPinVerified) CardManager.verifySystemSecret()
+                        val dbIdStr = CardManager.getDatabaseId()
+                        val id = dbIdStr.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ")
+                        val txMsg = "gate_out:$dbIdStr:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                        val sig = CardManager.signDataWithCard(txMsg)
+                        listOf(
+                            true,
+                            id,
+                            Base64.getEncoder().encodeToString(txMsg),
+                            Base64.getEncoder().encodeToString(sig)
+                        )
                     }
+                }
+                if (inside == false) {
+                    errorMessage = "❌ Thẻ chưa vào khu vui chơi!"
+                } else {
+                    val exitRes = repository.gateExit(dbIdInt as Int, msgB64 as String, sigB64 as String).getOrThrow()
+                    if (!exitRes.success) throw Exception(exitRes.message)
 
-                    val timestamp = System.currentTimeMillis()
-                    val (status, _) = CardManager.exitGate(timestamp)
-
+                    val (status, _) = withContext(Dispatchers.IO) {
+                        CardManager.exitGate(System.currentTimeMillis())
+                    }
                     if (status == 0x01) {
                         isInside = false
                         entryTime = null
-                        val now = LocalDateTime.now()
+                        showGamesScreen = false
                         val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
-                        successMessage = "✅ Ra khỏi khu vui chơi thành công lúc ${now.format(formatter)}"
+                        successMessage = "✅ Ra khỏi khu vui chơi thành công lúc ${LocalDateTime.now().format(formatter)}"
                     } else {
                         errorMessage = "❌ Lỗi ra cổng (Thẻ từ chối lệnh Exit)"
                     }
                 }
             } catch (e: Exception) {
                 errorMessage = "Lỗi hệ thống: ${e.message}"
-                e.printStackTrace()
             } finally {
                 isLoading = false
             }
         }
     }
-
 
     val handlePaymentWithPin: () -> Unit = {
         scope.launch {
             isLoading = true
             pinError = null
             try {
-                // 1. Verify PIN
-                val (pinSuccess, tries) = withContext(Dispatchers.IO) {
-                    CardManager.verifyPIN(pin)
-                }
-
+                val (pinSuccess, tries) = withContext(Dispatchers.IO) { CardManager.verifyPIN(pin) }
                 if (!pinSuccess) {
-                    triesRemaining = tries
                     if (tries == 0) {
                         isCardBlocked = true
-                        pinError = "🔒 PIN đã bị khóa! Liên hệ quản trị viên để mở khóa."
+                        pinError = "🔒 PIN đã bị khóa! Liên hệ quản trị viên."
                     } else {
-                        pinError = "❌ Mã PIN không chính xác!\nSố lần thử còn lại: $tries"
+                        pinError = "❌ Mã PIN không chính xác! Còn $tries lần thử."
                     }
                     pin = ""
                     return@launch
                 }
+                isSessionPinVerified = true
 
-                // 2. PIN verified - proceed with payment
-                val currentBalance = withContext(Dispatchers.IO) {
-                    CardManager.getMoneyFromCard()
-                }
-
+                val currentBalance = withContext(Dispatchers.IO) { CardManager.getMoneyFromCard() }
                 if (currentBalance < pendingFee!!) {
-                    pinError = "❌ Số dư không đủ để thanh toán vé vào công viên!\nSố dư: $currentBalance VNĐ\nVé: ${pendingFee} VNĐ"
+                    pinError = "❌ Số dư không đủ! Hiện có: ${formatVnAmount(currentBalance.toString())}, Vé: ${formatVnAmount(pendingFee.toString())}"
                     return@launch
                 }
 
-                withContext(Dispatchers.IO) {
-                    // 3. Get DATABASE ID
+                val feePaid = pendingFee!!
+                val (dbIdStr, msgB64, sigB64) = withContext(Dispatchers.IO) {
                     val dbId = CardManager.getDatabaseId()
-                    println("Database ID: $dbId")
-
-                    // 4. Calculate new balance
-                    val newBalance = currentBalance - pendingFee!!
-
-                    // 5. Create transaction message
-                    val timestamp = System.currentTimeMillis()
-                    val txMessage = "pay:$dbId:${pendingFee}:$timestamp"
+                    val newBalance = currentBalance - feePaid
+                    val txMessage = "pay:$dbId:$feePaid:${System.currentTimeMillis()}"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
-
-                    println("Transaction message: $txMessage")
-
-                    // 6. Sign with card
                     val cardSignature = CardManager.signDataWithCard(txMessageBytes)
-                    println("Card signature length: ${cardSignature.size}")
+                    val msgEncoded = Base64.getEncoder().encodeToString(txMessageBytes)
+                    val sigEncoded = Base64.getEncoder().encodeToString(cardSignature)
 
-                    // 7. Send to backend for verification
-//                    val response = repository.verifyPayment(
-//                        cardId = dbId,
-//                        amount = pendingFee!!,
-//                        newBalance = newBalance,
-//                        message = Base64.getEncoder().encodeToString(txMessageBytes),
-//                        signature = Base64.getEncoder().encodeToString(cardSignature)
-//                    )
-//
-//                    if (!response.success) {
-//                        throw Exception("Backend verification failed")
-//                    }
-//
-//                    println("Backend verification success")
-//                    / 8. Update money on card with backend signature
-////                    val backendMessageBytes = Base64.getDecoder().decode(response.message)
-////                    val backendSigBytes = Base64.getDecoder().decode(response.backendSignature)
-////
-////                    CardManager.updateMoneyOnCard(
-////                        backendMessageBytes,
-////                        backendSigBytes,
-////                        newBalance.toString()
-////                    )
-//                    /
+                    val response = repository.verifyPayment(dbId, feePaid, newBalance, msgEncoded, sigEncoded)
+                    if (!response.success) throw Exception("Backend verification failed")
 
-                    // 7. Send to backend for verification
-                    val response = repository.verifyPayment(
-                        cardId = dbId,
-                        amount = pendingFee!!,
-                        newBalance = newBalance,
-                        message = Base64.getEncoder().encodeToString(txMessageBytes),
-                        signature = Base64.getEncoder().encodeToString(cardSignature)
-                    )
-
-                    if (!response.success) {
-                        throw Exception("Backend verification failed")
-                    }
-
-                    println("Backend verification success")
-
-                    // 8. CẬP NHẬT TIỀN TRỰC TIẾP (không cần backend signature)
                     CardManager.updateMoneyOnCardDirect(newBalance.toString())
-
-                    // 9. PAYMENT SUCCESS → NOW call entryGate
-                    val entryTimestamp = System.currentTimeMillis()
-                    val entered = CardManager.entryGate(entryTimestamp)
-
-                    if (!entered) {
-                        throw Exception("Entry gate failed after payment")
-                    }
-
-                    // 10. Success - update UI
-                    isInside = true
-                    val now = LocalDateTime.now()
-                    entryTime = now
-                    val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
-                    successMessage = "✅ Vào khu vui chơi thành công lúc ${now.format(formatter)}\n🎟️ Vé vào cổng: ${pendingFee} VNĐ"
-                    showPinDialog = false
-                    showPaymentDialog = false
-                    pendingFee = null
-                    pin = ""
+                    val entered = CardManager.entryGate(System.currentTimeMillis())
+                    if (!entered) throw Exception("Entry gate failed after payment")
+                    Triple(dbId, msgEncoded, sigEncoded)
                 }
+
+                dbIdStr.toIntOrNull()?.let { id ->
+                    repository.gateEntry(id, feePaid, false, msgB64, sigB64)
+                }
+
+                isInside = true
+                val now = LocalDateTime.now()
+                entryTime = now
+                val formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
+                successMessage = "✅ Vào khu vui chơi thành công (${formatVnAmount(feePaid.toString())}) lúc ${now.format(formatter)}"
+                showPinDialog = false
+                showPaymentDialog = false
+                pendingFee = null
+                pin = ""
+                showGamesScreen = true
             } catch (e: Exception) {
                 pinError = "Lỗi thanh toán: ${e.message}"
-                e.printStackTrace()
             } finally {
                 isLoading = false
             }
         }
     }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            if (isInside) "Ra khỏi khu vui chơi" else "Vào khu vui chơi",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            color = ui.ParkColors.TextPrimary,
-            modifier = Modifier.padding(bottom = 6.dp)
-        )
-
-        Text(
-            if (isInside) "Nhấn nút để ra khỏi khu vui chơi" else "Nhấn nút để vào khu vui chơi",
-            fontSize = 14.sp,
-            color = ui.ParkColors.TextSecondary,
-            modifier = Modifier.padding(bottom = 20.dp)
-        )
-
-        // Status card
-        ui.AppCard(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-            padding = 16.dp,
-            backgroundColor = ui.ParkColors.SurfaceMuted
-        ) {
-            ui.InfoRow(
-                label = "Trạng thái",
-                value = if (isInside) "Đang trong khu vui chơi" else "Đang ở ngoài",
-                valueColor = if (isInside) ui.ParkColors.Warning else ui.ParkColors.Success,
-                showDivider = isCardBlocked || hasMonthlyPass || (isInside && entryTime != null)
-            )
-
-            if (isCardBlocked) {
-                ui.InfoRow(
-                    label = "Thẻ",
-                    value = "Đã bị khóa",
-                    valueColor = ui.ParkColors.Error,
-                    showDivider = hasMonthlyPass || (isInside && entryTime != null)
-                )
-            }
-
-            if (hasMonthlyPass) {
-                ui.InfoRow(
-                    label = "Vé tháng",
-                    value = "Còn hạn (Miễn phí)",
-                    valueColor = ui.ParkColors.Success,
-                    showDivider = isInside && entryTime != null
-                )
-            }
-
-            if (isInside && entryTime != null) {
-                ui.InfoRow(
-                    label = "Giờ vào",
-                    value = entryTime!!.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")),
-                    showDivider = false
-                )
-            }
-        }
-
-        if (successMessage != null) {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                shape = RoundedCornerShape(12.dp),
-                backgroundColor = Color(0xFF10B981).copy(alpha = 0.1f),
-                elevation = 0.dp
-            ) {
-                Text(
-                    successMessage!!,
-                    color = Color(0xFF10B981),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-        }
-
-        if (errorMessage != null) {
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                shape = RoundedCornerShape(12.dp),
-                backgroundColor = Color(0xFFF87171).copy(alpha = 0.1f),
-                elevation = 0.dp
-            ) {
-                Text(
-                    errorMessage!!,
-                    color = Color(0xFFF87171),
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(16.dp)
-                )
-            }
-        }
-
-        Button(
-            onClick = if (isInside) handleExitRequest else handleEntry,
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            colors = ButtonDefaults.buttonColors(
-                backgroundColor = if (isInside) Color(0xFFF59E0B) else Color(0xFF10B981)
-            ),
-            shape = RoundedCornerShape(12.dp),
-            enabled = !isLoading && !isCardBlocked // ✅ VÔ HIỆU HÓA NÚT NẾU THẺ BỊ KHÓA
-        ) {
-            if (isLoading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    color = Color.White
-                )
-            } else {
-                Text(
-                    if (isCardBlocked) "🔒 Thẻ bị khóa"
-                    else if (isInside) "🚪 Ra cửa"
-                    else "🎡 Vào cửa",
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        // ✅ THÔNG BÁO LIÊN HỆ ADMIN NẾU BỊ KHÓA
-        if (isCardBlocked) {
-            Text(
-                "⚠️ Liên hệ quản trị viên để mở khóa thẻ",
-                fontSize = 12.sp,
-                color = Color(0xFFF87171),
-                fontStyle = FontStyle.Italic,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-        }
-    }
-
-    // Payment Dialog
-    if (showPaymentDialog && pendingFee != null && !showPinDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showPaymentDialog = false
-                pendingFee = null
-            },
-            title = {
-                Text(
-                    "🎟️ Thanh toán vé vào công viên",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column {
-                    Text(
-                        "Phí khu vui chơi của bạn:",
-                        fontSize = 14.sp,
-                        color = Color.Gray
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "${pendingFee} VNĐ",
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF6366F1)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        "Nhấn tiếp tục để nhập mã PIN",
-                        fontSize = 12.sp,
-                        color = Color.Gray
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showPinDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF6366F1))
-                ) {
-                    Text("Tiếp tục", color = Color.White)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showPaymentDialog = false
-                        pendingFee = null
+    val handlePlayGame: (GameDTO, String?) -> Unit = { game, inputPin ->
+        scope.launch {
+            isLoading = true
+            gamePinError = null
+            errorMessage = null
+            successMessage = null
+            try {
+                if (!isSessionPinVerified) {
+                    val pinToCheck = inputPin ?: ""
+                    if (pinToCheck.length !in 4..6) {
+                        gamePinError = "Vui lòng nhập PIN 4-6 số"
+                        return@launch
                     }
-                ) {
-                    Text("Hủy")
+                    val (ok, tries) = withContext(Dispatchers.IO) { CardManager.verifyPIN(pinToCheck) }
+                    if (!ok) {
+                        if (tries == 0) {
+                            isCardBlocked = true
+                            gamePinError = "🔒 Thẻ đã bị khóa do sai PIN 5 lần!"
+                        } else {
+                            gamePinError = "❌ PIN không đúng! Còn $tries lần thử."
+                        }
+                        gamePin = ""
+                        return@launch
+                    }
+                    isSessionPinVerified = true
                 }
+
+                val (dbId, currentBal) = withContext(Dispatchers.IO) {
+                    val id = CardManager.getDatabaseId().toIntOrNull()
+                        ?: throw Exception("Không đọc được ID thẻ từ chip")
+                    val bal = CardManager.getMoneyFromCard()
+                    Pair(id, bal)
+                }
+
+                if (currentBal < game.pricePerTurn) {
+                    val msg = "❌ Số dư không đủ chơi '${game.name}'! Hiện có: ${formatVnAmount(currentBal.toString())}, Giá: ${formatVnAmount(game.pricePerTurn.toString())}"
+                    if (gameToPlayConfirm != null) gamePinError = msg else errorMessage = msg
+                    return@launch
+                }
+
+                val newBalance = currentBal - game.pricePerTurn
+                val (msgB64, sigB64) = withContext(Dispatchers.IO) {
+                    val txMessage = "play:$dbId:${game.pricePerTurn}:${System.currentTimeMillis()}"
+                    val msgBytes = txMessage.toByteArray(Charsets.UTF_8)
+                    val sigBytes = CardManager.signDataWithCard(msgBytes)
+                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
+                    Pair(Base64.getEncoder().encodeToString(msgBytes), Base64.getEncoder().encodeToString(sigBytes))
+                }
+
+                val res = repository.playGame(game.id, dbId, game.pricePerTurn, newBalance, msgB64, sigB64).getOrThrow()
+                if (!res.success) throw Exception(res.message)
+
+                successMessage = "🎢 ${res.message} Số dư còn lại: ${formatVnAmount(newBalance.toString())}"
+                gameToPlayConfirm = null
+                gamePin = ""
+            } catch (e: Exception) {
+                if (gameToPlayConfirm != null) gamePinError = "Lỗi: ${e.message}"
+                else errorMessage = "Lỗi chơi trò chơi: ${e.message}"
+            } finally {
+                isLoading = false
             }
-        )
+        }
     }
 
-    // PIN Dialog
-    if (showPinDialog && pendingFee != null) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!isLoading) {
-                    showPinDialog = false
-                    pin = ""
-                    pinError = null
-                    triesRemaining = null
-                }
-            },
-            title = {
-                Text(
-                    "🔐 Xác thực thanh toán",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
+    if (showGamesScreen && isInside) {
+        // MÀN HÌNH RIÊNG CHỈ CÓ TRÒ CHƠI (sau khi đã vào được cổng)
+        Column(modifier = Modifier.fillMaxWidth().height(460.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Column {
-                    Text(
-                        "Số tiền thanh toán: ${pendingFee} VNĐ",
-                        fontSize = 14.sp,
-                        color = Color(0xFF6366F1),
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        "Nhập mã PIN để xác nhận:",
-                        fontSize = 14.sp,
-                        color = Color.Gray
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = {
-                            if (it.all { c -> c.isDigit() } && it.length <= 6) {
-                                pin = it
-                                if (pinError != null) {
-                                    pinError = null
-                                    triesRemaining = null
+                    Text("Khu Trò chơi Công viên", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+                    Text("Chọn trò chơi để quẹt thẻ thanh toán lượt chơi (${games.size} trò chơi)", fontSize = 13.sp, color = ParkColors.TextSecondary)
+                }
+                OutlinedButton(
+                    onClick = { showGamesScreen = false; errorMessage = null; successMessage = null },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Quay lại Cổng", fontSize = 13.sp)
+                }
+            }
+
+            ui.StatusBanner(errorMessage, isError = true)
+            ui.StatusBanner(successMessage)
+
+            if (games.isEmpty()) {
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("Hiện chưa có trò chơi nào đang hoạt động.", color = ParkColors.TextSecondary)
+                }
+            } else {
+                val rows = games.chunked(2)
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) {
+                    items(rows) { pair ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            pair.forEach { game ->
+                                Card(
+                                    modifier = Modifier.weight(1f).border(1.dp, ParkColors.Border, RoundedCornerShape(12.dp)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    backgroundColor = ParkColors.Surface,
+                                    elevation = 0.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(40.dp).background(ParkColors.PrimarySoft, RoundedCornerShape(10.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Attractions, null, tint = ParkColors.Primary, modifier = Modifier.size(22.dp))
+                                            }
+                                            Column {
+                                                Text(game.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ParkColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${formatVnAmount(game.pricePerTurn.toString())} / lượt", fontSize = 12.sp, color = ParkColors.TextSecondary)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                if (isSessionPinVerified) handlePlayGame(game, null)
+                                                else {
+                                                    gamePin = ""
+                                                    gamePinError = null
+                                                    gameToPlayConfirm = game
+                                                }
+                                            },
+                                            enabled = !isLoading && !isCardBlocked,
+                                            colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
+                                            shape = RoundedCornerShape(8.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("Chơi ngay", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
-                        },
-                        label = { Text("Mã PIN") },
-                        placeholder = { Text("Nhập 4-6 số") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        enabled = !isLoading
-                    )
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // MÀN HÌNH VÀO/RA CỔNG NHƯ CŨ
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (isInside) "Ra khỏi khu vui chơi" else "Vào khu vui chơi",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = ParkColors.TextPrimary,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            Text(
+                if (isInside) "Nhấn nút để ra khỏi khu vui chơi hoặc mở khu trò chơi" else "Quẹt thẻ để vào khu vui chơi",
+                fontSize = 14.sp,
+                color = ParkColors.TextSecondary,
+                modifier = Modifier.padding(bottom = 20.dp)
+            )
 
-                    if (pinError != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth().border(1.dp, ParkColors.Border, RoundedCornerShape(12.dp)),
+                shape = RoundedCornerShape(12.dp),
+                backgroundColor = ParkColors.SurfaceMuted,
+                elevation = 0.dp
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Trạng thái", color = ParkColors.TextSecondary, fontSize = 14.sp)
                         Text(
-                            pinError!!,
-                            color = Color(0xFFF87171),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            if (isInside) "Đang trong khu vui chơi" else "Đang ở ngoài cổng",
+                            color = if (isInside) ParkColors.Warning else ParkColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
                         )
                     }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Loại vé", color = ParkColors.TextSecondary, fontSize = 14.sp)
+                        Text(
+                            if (hasMonthlyPass) "Vé tháng (Miễn phí)" else "Vé lượt",
+                            color = ParkColors.PrimaryDark,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                    }
+                    if (isInside && entryTime != null) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Giờ vào", color = ParkColors.TextSecondary, fontSize = 14.sp)
+                            Text(
+                                entryTime!!.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")),
+                                color = ParkColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            ui.StatusBanner(errorMessage, isError = true)
+            ui.StatusBanner(successMessage)
+            if (errorMessage != null || successMessage != null) Spacer(Modifier.height(12.dp))
+
+            if (isInside) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(
+                        onClick = { showGamesScreen = true; errorMessage = null; successMessage = null },
+                        colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) {
+                        Text("Vào khu trò chơi", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = handleExitRequest,
+                        enabled = !isLoading && !isCardBlocked,
+                        colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Warning, contentColor = Color.White),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f).height(50.dp)
+                    ) {
+                        Text("Ra cửa", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            } else {
+                Button(
+                    onClick = handleEntry,
+                    enabled = !isLoading && !isCardBlocked,
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) {
+                    Text(if (isLoading) "Đang xử lý..." else "Vào cửa", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showPaymentDialog && pendingFee != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isLoading) showPaymentDialog = false },
+            title = { Text("Thanh toán vé vào cổng", fontWeight = FontWeight.Bold) },
+            text = { Text("Thẻ chưa có vé tháng. Phí vào cổng hiện tại là ${formatVnAmount(pendingFee.toString())}. Bạn có muốn thanh toán để vào cửa?") },
+            confirmButton = {
+                Button(
+                    onClick = { showPaymentDialog = false; showPinDialog = true; pin = ""; pinError = null },
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White)
+                ) { Text("Tiếp tục") }
+            },
+            dismissButton = { TextButton(onClick = { showPaymentDialog = false }) { Text("Hủy") } }
+        )
+    }
+
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isLoading) showPinDialog = false },
+            title = { Text("Xác nhận mã PIN", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Nhập PIN để thanh toán ${formatVnAmount((pendingFee ?: 0L).toString())}:", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) pin = it },
+                        label = { Text("Mã PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (pinError != null) Text(pinError!!, color = ParkColors.Error, fontSize = 12.sp)
                 }
             },
             confirmButton = {
                 Button(
                     onClick = handlePaymentWithPin,
-                    colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF6366F1)),
-                    enabled = !isLoading && pin.length in 4..6
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = Color.White
-                        )
-                    } else {
-                        Text("Thanh toán", color = Color.White)
-                    }
+                    enabled = !isLoading && pin.length >= 4,
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White)
+                ) { Text(if (isLoading) "Đang xử lý..." else "Xác nhận") }
+            },
+            dismissButton = { TextButton(onClick = { if (!isLoading) showPinDialog = false }) { Text("Hủy") } }
+        )
+    }
+
+    gameToPlayConfirm?.let { g ->
+        AlertDialog(
+            onDismissRequest = { if (!isLoading) gameToPlayConfirm = null },
+            title = { Text("Quẹt thẻ chơi: ${g.name}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Giá vé: ${formatVnAmount(g.pricePerTurn.toString())}. Nhập mã PIN để xác thực thẻ:", fontSize = 13.sp)
+                    OutlinedTextField(
+                        value = gamePin,
+                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) gamePin = it },
+                        label = { Text("Mã PIN") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (gamePinError != null) Text(gamePinError!!, color = ParkColors.Error, fontSize = 12.sp)
                 }
             },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showPinDialog = false
-                        pin = ""
-                        pinError = null
-                        triesRemaining = null
-                    },
-                    enabled = !isLoading
-                ) {
-                    Text("Hủy")
-                }
-            }
+            confirmButton = {
+                Button(
+                    onClick = { handlePlayGame(g, gamePin) },
+                    enabled = !isLoading && gamePin.length >= 4,
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Success, contentColor = Color.White)
+                ) { Text(if (isLoading) "Đang xử lý..." else "Thanh toán & Chơi") }
+            },
+            dismissButton = { TextButton(onClick = { if (!isLoading) gameToPlayConfirm = null }) { Text("Hủy") } }
         )
     }
 }
