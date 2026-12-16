@@ -13,6 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 object CardManager {
     var activeCard: Card? = null
     var activeChannel: CardChannel? = null
+    var lastErrorMessage: String? = null
 
     private val AID = byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55, 0x00)
 
@@ -60,13 +61,24 @@ object CardManager {
     }
 
     fun connect(): Boolean {
+        lastErrorMessage = null
         return try {
             val terminals = getAvailableTerminals()
-            if (terminals.isEmpty()) return false
+            if (terminals.isEmpty()) {
+                lastErrorMessage = "Không tìm thấy đầu đọc thẻ!"
+                return false
+            }
 
             val validTerminals = terminals.filter { !it.name.contains("Windows Hello", ignoreCase = true) }
-            if (validTerminals.isEmpty()) return false
-            val terminal = validTerminals.firstOrNull { it.isCardPresent } ?: return false
+            if (validTerminals.isEmpty()) {
+                lastErrorMessage = "Không tìm thấy đầu đọc thẻ hợp lệ!"
+                return false
+            }
+            val terminal = validTerminals.firstOrNull { it.isCardPresent }
+            if (terminal == null) {
+                lastErrorMessage = "Không phát hiện thẻ trên đầu đọc!"
+                return false
+            }
             activeCard = terminal.connect("*")
             activeChannel = activeCard?.basicChannel
 
@@ -74,14 +86,34 @@ object CardManager {
             val selectCmd = CommandAPDU(0x00, 0xA4, 0x04, 0x00, AID)
             val response = activeChannel?.transmit(selectCmd)
 
-            response?.sw == 0x9000
+            if (response?.sw == 0x9000) {
+                true
+            } else {
+                lastErrorMessage = "Không thể chọn Applet trên thẻ (SW=${response?.sw?.let { "%04X".format(it) } ?: "null"})"
+                disconnect()
+                false
+            }
+        } catch (e: javax.smartcardio.CardException) {
+            val msg = e.message.orEmpty()
+            lastErrorMessage = if (msg.contains("SHARING", ignoreCase = true) || msg.contains("busy", ignoreCase = true)) {
+                "Đầu đọc đang bị ứng dụng Admin giữ kết nối — vui lòng bấm 'Ngắt kết nối thẻ' bên Admin!"
+            } else {
+                "Không thể kết nối đầu đọc (${e.message}) — vui lòng kiểm tra thẻ hoặc bấm 'Ngắt kết nối thẻ' bên Admin!"
+            }
+            disconnect()
+            false
         } catch (e: Exception) {
+            lastErrorMessage = "Lỗi kết nối thẻ: ${e.message}"
+            disconnect()
             false
         }
     }
 
     fun disconnect() {
-        activeCard?.disconnect(false)
+        try {
+            activeCard?.disconnect(true)
+        } catch (_: Exception) {
+        }
         activeCard = null
         activeChannel = null
     }

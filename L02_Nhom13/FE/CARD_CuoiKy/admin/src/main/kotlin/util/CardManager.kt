@@ -1,5 +1,8 @@
 package utils
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import data.model.CardInfo
 import kotlinx.coroutines.*
 import java.io.File
@@ -30,8 +33,23 @@ object CardManager {
 
     var activeCard: Card? = null
     var activeChannel: CardChannel? = null
+    var isConnectedState by mutableStateOf(false)
+    var connectedCardLabel by mutableStateOf<String?>(null)
+    var connectedDbId by mutableStateOf<Int?>(null)
+    var isConnectedEmpty by mutableStateOf(false)
     var watcherJob: Job? = null
+    private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    var isWatcherPaused: Boolean = false
     var onCardRemoved: (() -> Unit)? = null
+
+    fun pauseWatcher() {
+        isWatcherPaused = true
+    }
+
+    fun resumeWatcher() {
+        isWatcherPaused = false
+    }
 
     // Ham ho tro ma hoa 1 block du lieu thanh 16 bytes de gui xuong the
     // Cau truc block: [Byte dau tien: Do dai that][Data...][Padding 0...]
@@ -52,29 +70,93 @@ object CardManager {
     }
 
     fun disconnect() {
+        isWatcherPaused = true
         watcherJob?.cancel()
         watcherJob = null
 
         try {
-            activeCard?.disconnect(false)
-        } catch (e: Exception) {
-            e.printStackTrace()
+            activeCard?.disconnect(true)
+        } catch (_: Exception) {
         }
 
         activeCard = null
         activeChannel = null
+        isConnectedState = false
+        connectedCardLabel = null
+        connectedDbId = null
+        isConnectedEmpty = false
         onCardRemoved?.invoke()
     }
 
-    fun startCardWatcher(scope: CoroutineScope, terminal: CardTerminal) {
+    data class InlineConnectResult(val isEmpty: Boolean, val dbId: Int? = null)
+
+    fun connectInline(): InlineConnectResult {
+        val factory = TerminalFactory.getDefault()
+        val terminals = factory.terminals().list()
+        if (terminals.isEmpty()) throw Exception("Không tìm thấy đầu đọc thẻ!")
+        val validTerminals = terminals.filter { !it.name.contains("Windows Hello", ignoreCase = true) }
+        if (validTerminals.isEmpty()) throw Exception("Không tìm thấy đầu đọc thẻ hợp lệ!")
+        val terminal = validTerminals.firstOrNull { it.isCardPresent }
+            ?: validTerminals.firstOrNull { it.name.contains("Oracle", ignoreCase = true) }
+            ?: validTerminals.first()
+
+        if (!terminal.isCardPresent) {
+            terminal.waitForCardPresent(3000)
+        }
+        if (!terminal.isCardPresent) {
+            throw Exception("Không phát hiện thẻ trên đầu đọc (${terminal.name})")
+        }
+
+        val card = terminal.connect("*")
+        val aidBytes = "112233445500".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val resp = card.basicChannel.transmit(CommandAPDU(0x00, 0xA4, 0x04, 0x00, aidBytes))
+        if (resp.sw != 0x9000) {
+            runCatching { card.disconnect(true) }
+            throw Exception("Không chọn được Applet trên thẻ (SW=${"%04X".format(resp.sw)})")
+        }
+
+        activeCard = card
+        activeChannel = card.basicChannel
+        isConnectedState = true
+        startCardWatcher(terminal = terminal)
+
+        val empty = isCardEmpty()
+        return if (empty) {
+            isConnectedEmpty = true
+            connectedDbId = null
+            connectedCardLabel = "Đang cắm: Thẻ trắng (Chưa tạo)"
+            InlineConnectResult(isEmpty = true)
+        } else {
+            val secretOk = runCatching { verifySystemSecret() }.getOrDefault(false)
+            if (!secretOk) {
+                disconnect()
+                throw Exception("Thẻ không hợp lệ (sai System Secret)")
+            }
+            val dbId = runCatching { getDatabaseId().toIntOrNull() }.getOrNull()
+            isConnectedEmpty = false
+            connectedDbId = dbId
+            connectedCardLabel = if (dbId != null) "Đang cắm: Thẻ #$dbId" else "Đang cắm: Thẻ đã kích hoạt"
+            InlineConnectResult(isEmpty = false, dbId = dbId)
+        }
+    }
+
+    fun startCardWatcher(scope: CoroutineScope? = null, terminal: CardTerminal) {
         watcherJob?.cancel()
-        watcherJob = scope.launch(Dispatchers.IO) {
-            while (true) {
-                if (!terminal.isCardPresent) {
-                    withContext(Dispatchers.Main) {
-                        disconnect()
+        isWatcherPaused = false
+        watcherJob = watcherScope.launch {
+            while (isActive) {
+                if (!isWatcherPaused) {
+                    val present = try {
+                        terminal.isCardPresent
+                    } catch (_: Exception) {
+                        false
                     }
-                    break
+                    if (!present) {
+                        withContext(Dispatchers.Main) {
+                            disconnect()
+                        }
+                        break
+                    }
                 }
                 delay(500)
             }
@@ -114,12 +196,24 @@ object CardManager {
 
         return resp.data.joinToString("") { "%02X".format(it) }
     }
+    fun getDatabaseId(): String {
+        val cmd = CommandAPDU(0x00, 0x18, 0x00, 0x00)
+        val resp = sendApdu(cmd)
+        if (resp.sw != 0x9000) {
+            throw Exception("Không đọc được DB ID từ thẻ (SW=${String.format("%04X", resp.sw)})")
+        }
+        return resp.data.toString(Charsets.UTF_8)
+            .replace("\u0000", "")
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .trim()
+    }
+
     fun isCardEmpty(): Boolean {
         // Gửi lệnh INS_CHECK_EMPTY (0x27)
         val cmd = CommandAPDU(0x00, 0x27, 0x00, 0x00)
         val resp = sendApdu(cmd)
 
-        if (resp.sw == 0x9000) {
+        if (resp.sw == 0x9000 && resp.data.isNotEmpty()) {
             // Byte đầu tiên: 1 là Empty, 0 là Not Empty
             return resp.data[0] == 0x01.toByte()
         }
