@@ -39,9 +39,10 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import component.DatePickerDialog
 
-fun isValidCCCD(input: String): Boolean = input.length == 13 && input.all { it.isDigit() }
+fun isValidCCCD(input: String): Boolean = input.length == 12 && input.all { it.isDigit() }
+// SĐT Việt Nam: 10 số, đầu số 03|05|07|08|09
 fun isValidPhoneNumber(input: String): Boolean =
-    input.length == 10 && input.all { it.isDigit() } && input.startsWith("0")
+    Regex("^(03|05|07|08|09)\\d{8}$").matches(input)
 fun isValidPin(input: String): Boolean = input.length in 4..6 && input.all { it.isDigit() }
 fun isValidDate(input: String): Boolean {
     if (!Pattern.matches("""\d{2}/\d{2}/\d{4}""", input)) return false
@@ -50,6 +51,17 @@ fun isValidDate(input: String): Boolean {
         sdf.isLenient = false
         sdf.parse(input)
         true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/** Ngày sinh hợp lệ dd/MM/yyyy và BẮT BUỘC nhỏ hơn ngày hiện tại. */
+fun isValidBirthDate(input: String): Boolean {
+    if (!isValidDate(input)) return false
+    return try {
+        val d = LocalDate.parse(input, DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+        d.isBefore(LocalDate.now()) && d.year >= 1900
     } catch (_: Exception) {
         false
     }
@@ -65,7 +77,7 @@ fun CreateCardScreen(navigator: Navigator) {
     var dateOfBirth by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var phoneNumber by remember { mutableStateOf("") }
-    var pin by remember { mutableStateOf("") }
+    val pin = "123456" // PIN mặc định khi phát hành thẻ mới
     var avatarImage by remember { mutableStateOf<ImageBitmap?>(null) }
     var avatarPath by remember { mutableStateOf("") }
     var showDialog by remember { mutableStateOf(false) }
@@ -93,7 +105,11 @@ fun CreateCardScreen(navigator: Navigator) {
     // Theo dõi trạng thái tạo thẻ
     LaunchedEffect(viewModel.state) {
         if (viewModel.state is CreateCardState.Success) {
-            dialogMessage = "Tạo thẻ thành công!"
+            val newId = (viewModel.state as CreateCardState.Success).cardId
+            CardManager.isConnectedEmpty = false
+            CardManager.connectedDbId = newId
+            CardManager.connectedCardLabel = "Đang cắm: Thẻ #$newId${if (fullName.isNotBlank()) " — $fullName" else ""}"
+            dialogMessage = "Tạo thẻ #$newId thành công!"
             showDialog = true
         } else if (viewModel.state is CreateCardState.Error) {
             dialogMessage = (viewModel.state as CreateCardState.Error).msg
@@ -101,12 +117,27 @@ fun CreateCardScreen(navigator: Navigator) {
         }
     }
 
+    val estimatedBytes by derivedStateOf {
+        val sampleIdBytes = 4 // dự phòng cho ID 1..999
+        val lengths = listOf(
+            sampleIdBytes,
+            idCard.toByteArray(Charsets.UTF_8).size,
+            fullName.toByteArray(Charsets.UTF_8).size,
+            dateOfBirth.toByteArray(Charsets.UTF_8).size,
+            address.toByteArray(Charsets.UTF_8).size,
+            phoneNumber.toByteArray(Charsets.UTF_8).size
+        )
+        lengths.sumOf { 1 + it }
+    }
+
     // Chỉ khi các trường hợp lệ, nút tạo mới enabled
     val isFormValid by derivedStateOf {
         isValidCCCD(idCard) &&
+                fullName.isNotBlank() &&
+                address.isNotBlank() &&
                 isValidPhoneNumber(phoneNumber) &&
-                isValidPin(pin) &&
-                isValidDate(dateOfBirth) &&
+                isValidBirthDate(dateOfBirth) &&
+                estimatedBytes <= 115 &&
                 !hasCardInfo
     }
 
@@ -342,12 +373,12 @@ fun CreateCardScreen(navigator: Navigator) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             FormTextField(
                                                 value = idCard,
-                                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 13) idCard = it },
+                                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 12) idCard = it },
                                                 label = "🪪 Số CCCD"
                                             )
                                             if (idCard.isNotEmpty() && !isValidCCCD(idCard)) {
                                                 Text(
-                                                    "CCCD phải đủ 13 số",
+                                                    "CCCD phải đủ 12 số",
                                                     color = Color.Red,
                                                     fontSize = 12.sp
                                                 )
@@ -387,9 +418,9 @@ fun CreateCardScreen(navigator: Navigator) {
                                                 )
                                             }
 
-                                            if (dateOfBirth.isNotEmpty() && !isValidDate(dateOfBirth)) {
+                                            if (dateOfBirth.isNotEmpty() && !isValidBirthDate(dateOfBirth)) {
                                                 Text(
-                                                    "Ngày sinh không hợp lệ, định dạng dd/MM/yyyy",
+                                                    "Ngày sinh không hợp lệ (dd/MM/yyyy) và phải nhỏ hơn ngày hiện tại",
                                                     color = Color.Red,
                                                     fontSize = 12.sp
                                                 )
@@ -402,8 +433,8 @@ fun CreateCardScreen(navigator: Navigator) {
                                                 label = "📱 Số điện thoại"
                                             )
                                             if (phoneNumber.isNotEmpty() && !isValidPhoneNumber(phoneNumber)) {
-                                                val msg = if (!phoneNumber.startsWith("0"))
-                                                    "Số điện thoại phải bắt đầu bằng số 0"
+                                                val msg = if (!Regex("^(03|05|07|08|09).*").matches(phoneNumber))
+                                                    "SĐT phải bắt đầu bằng 03, 05, 07, 08 hoặc 09"
                                                 else "Số điện thoại phải đủ 10 số"
                                                 Text(
                                                     msg,
@@ -424,18 +455,28 @@ fun CreateCardScreen(navigator: Navigator) {
                                             )
                                             Spacer(modifier = Modifier.height(18.dp))
 
-                                            FormTextField(
-                                                value = pin,
-                                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) pin = it },
-                                                label = "🔐 Mã PIN (4-6 số)",
-                                                isPassword = true
-                                            )
-                                            if (pin.isNotEmpty() && !isValidPin(pin)) {
-                                                Text(
-                                                    "PIN chỉ từ 4 đến 6 số",
-                                                    color = Color.Red,
-                                                    fontSize = 12.sp
-                                                )
+                                            Card(
+                                                backgroundColor = Color(0xFF0F172A),
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(1.dp, Color(0xFF334155)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(14.dp)) {
+                                                    Text("🔐 PIN mặc định: 123456", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    Spacer(Modifier.height(4.dp))
+                                                    Text(
+                                                        "Khách hàng sẽ bắt buộc đổi PIN khi đăng nhập lần đầu.",
+                                                        color = Color(0xFF94A3B8),
+                                                        fontSize = 12.sp
+                                                    )
+                                                    Spacer(Modifier.height(8.dp))
+                                                    Text(
+                                                        "Dung lượng chip: $estimatedBytes / 115 bytes",
+                                                        color = if (estimatedBytes <= 115) Color(0xFF10B981) else Color(0xFFF87171),
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
                                             }
                                         }
                                     }

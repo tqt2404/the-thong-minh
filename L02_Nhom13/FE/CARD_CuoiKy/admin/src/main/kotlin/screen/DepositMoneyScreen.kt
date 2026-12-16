@@ -162,28 +162,26 @@ fun DepositMoneyByCashCard(
                                 return@launch
                             }
 
-                            // Get current money from card
-                            val currentMoney = CardManager.getMoneyFromCard()
-                            val newMoney = currentMoney + amountValue
-
-                            // Get signature from backend
                             val token = AuthPrefs.getToken()
-                            val dataJson = """{"newMoney":"${formatVnAmount(newMoney.toString())}"}"""
-                            val response = repository.signSensitiveOperation(
-                                token,
-                                SignSensitiveOperationRequest(
-                                    operation = "update_money",
-                                    data = dataJson
+                            val (newMoney, dbId) = withContext(Dispatchers.IO) {
+                                val currentMoney = CardManager.getMoneyFromCard()
+                                val targetMoney = currentMoney + amountValue
+                                val dataJson = """{"newMoney":"${formatVnAmount(targetMoney.toString())}"}"""
+                                val response = repository.signSensitiveOperation(
+                                    token,
+                                    SignSensitiveOperationRequest(operation = "update_money", data = dataJson)
                                 )
-                            )
+                                val messageBytes = Base64.getDecoder().decode(response.message)
+                                val sigBytes = Base64.getDecoder().decode(response.signature)
+                                CardManager.updateMoneyOnCard(messageBytes, sigBytes, targetMoney.toString())
+                                val id = CardManager.getDatabaseId().toIntOrNull()
+                                    ?: throw Exception("Không đọc được ID thẻ từ chip")
+                                Pair(targetMoney, id)
+                            }
 
-                            val messageBytes = Base64.getDecoder().decode(response.message)
-                            val sigBytes = Base64.getDecoder().decode(response.signature)
+                            repository.topupCard(dbId, amountValue).getOrThrow()
 
-                            // Update money on card
-                            CardManager.updateMoneyOnCard(messageBytes, sigBytes, newMoney.toString())
-
-                            setState(Triple(false, null, "Nạp tiền thành công! Số dư: ${formatVnAmount(newMoney.toString())} VNĐ"))
+                            setState(Triple(false, null, "Nạp tiền thành công! Số dư mới: ${formatVnAmount(newMoney.toString())}"))
                             onAmountChange("")
                         } catch (e: Exception) {
                             setState(Triple(false, "Lỗi: ${e.message}", null))
