@@ -49,6 +49,7 @@ fun App() {
                 Screen.FeatureMenu,
                 Screen.ViewInfo,
                 Screen.PayMonthlyTicket,
+                Screen.CardHistory,
                 Screen.UserUpdatePin -> UserWorkspaceShell(
                     currentScreen = if (screen == Screen.FeatureMenu) Screen.ViewInfo else screen,
                     navigator = navigator,
@@ -124,6 +125,7 @@ private fun UserWorkspaceShell(
                 }
             ) { active ->
                 when (active) {
+                    Screen.CardHistory -> CardHistoryScreen(cardRepository)
                     Screen.PayMonthlyTicket -> PayMonthlyTicketScreen(navigator, cardRepository)
                     Screen.UserUpdatePin -> UserUpdatePinScreen(navigator, cardRepository)
                     else -> ViewInfoScreen(navigator)

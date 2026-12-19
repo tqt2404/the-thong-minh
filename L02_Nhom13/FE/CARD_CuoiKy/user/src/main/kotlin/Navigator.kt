@@ -8,7 +8,8 @@ enum class Screen {
     FeatureMenu,
     ViewInfo,
     PayMonthlyTicket,
-    UserUpdatePin
+    UserUpdatePin,
+    CardHistory
 }
 
 class Navigator {

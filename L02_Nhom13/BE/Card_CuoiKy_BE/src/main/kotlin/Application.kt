@@ -18,7 +18,6 @@ fun Application.module() {
             CardTable
         )
     }
-    configureFrameworks()
     configureHTTP()
     configureSerialization()
     configureJwtAuth()
