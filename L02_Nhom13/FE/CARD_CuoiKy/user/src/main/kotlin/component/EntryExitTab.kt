@@ -75,8 +75,11 @@ fun EntryExitTab(repository: CardRepository) {
         } else false
 
         isInside = statePair.first
-        if (statePair.first && statePair.second > 0) {
-            entryTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(statePair.second), ZoneId.systemDefault())
+        if (statePair.first) {
+            showGamesScreen = true
+            if (statePair.second > 0) {
+                entryTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(statePair.second), ZoneId.systemDefault())
+            }
         }
 
         repository.getActiveGames().onSuccess { games = it }
@@ -227,26 +230,25 @@ fun EntryExitTab(repository: CardRepository) {
                 }
 
                 val feePaid = pendingFee!!
+                val newBalance = currentBalance - feePaid
                 val (dbIdStr, msgB64, sigB64) = withContext(Dispatchers.IO) {
                     val dbId = CardManager.getDatabaseId()
-                    val newBalance = currentBalance - feePaid
                     val txMessage = "pay:$dbId:$feePaid:${System.currentTimeMillis()}"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
                     val cardSignature = CardManager.signDataWithCard(txMessageBytes)
                     val msgEncoded = Base64.getEncoder().encodeToString(txMessageBytes)
                     val sigEncoded = Base64.getEncoder().encodeToString(cardSignature)
-
-                    val response = repository.verifyPayment(dbId, feePaid, newBalance, msgEncoded, sigEncoded)
-                    if (!response.success) throw Exception("Backend verification failed")
-
-                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
-                    val entered = CardManager.entryGate(System.currentTimeMillis())
-                    if (!entered) throw Exception("Entry gate failed after payment")
                     Triple(dbId, msgEncoded, sigEncoded)
                 }
 
-                dbIdStr.toIntOrNull()?.let { id ->
-                    repository.gateEntry(id, feePaid, false, msgB64, sigB64)
+                val dbIdInt = dbIdStr.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ")
+                val gateRes = repository.gateEntry(dbIdInt, feePaid, false, msgB64, sigB64).getOrThrow()
+                if (!gateRes.success) throw Exception(gateRes.message)
+
+                withContext(Dispatchers.IO) {
+                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
+                    val entered = CardManager.entryGate(System.currentTimeMillis())
+                    if (!entered) throw Exception("Entry gate failed after payment")
                 }
 
                 isInside = true
@@ -312,12 +314,15 @@ fun EntryExitTab(repository: CardRepository) {
                     val txMessage = "play:$dbId:${game.pricePerTurn}:${System.currentTimeMillis()}"
                     val msgBytes = txMessage.toByteArray(Charsets.UTF_8)
                     val sigBytes = CardManager.signDataWithCard(msgBytes)
-                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
                     Pair(Base64.getEncoder().encodeToString(msgBytes), Base64.getEncoder().encodeToString(sigBytes))
                 }
 
                 val res = repository.playGame(game.id, dbId, game.pricePerTurn, newBalance, msgB64, sigB64).getOrThrow()
                 if (!res.success) throw Exception(res.message)
+
+                withContext(Dispatchers.IO) {
+                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
+                }
 
                 successMessage = "🎢 ${res.message} Số dư còn lại: ${formatVnAmount(newBalance.toString())}"
                 gameToPlayConfirm = null
@@ -343,13 +348,23 @@ fun EntryExitTab(repository: CardRepository) {
                     Text("Khu Trò chơi Công viên", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
                     Text("Chọn trò chơi để quẹt thẻ thanh toán lượt chơi (${games.size} trò chơi)", fontSize = 13.sp, color = ParkColors.TextSecondary)
                 }
-                OutlinedButton(
-                    onClick = { showGamesScreen = false; errorMessage = null; successMessage = null },
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Icon(Icons.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Quay lại Cổng", fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showGamesScreen = false; errorMessage = null; successMessage = null },
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Quay lại Cổng", fontSize = 13.sp)
+                    }
+                    Button(
+                        onClick = handleExitRequest,
+                        enabled = !isLoading && !isCardBlocked,
+                        colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Warning, contentColor = Color.White),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("Ra cổng", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
