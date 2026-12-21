@@ -46,6 +46,7 @@ fun App() {
             when (screen) {
                 Screen.ConnectCard -> ConnectCardScreen(navigator)
                 Screen.Login -> LoginScreen(navigator, cardRepository)
+                Screen.ForceChangePin -> UserUpdatePinScreen(navigator, cardRepository, forceFirstTime = true)
                 Screen.FeatureMenu,
                 Screen.ViewInfo,
                 Screen.PayMonthlyTicket,
@@ -96,12 +97,13 @@ private fun UserWorkspaceShell(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SidebarNavItem("Thẻ thành viên", Icons.Rounded.Badge, currentScreen == Screen.ViewInfo) { navigator.navigateTo(Screen.ViewInfo) }
+                    SidebarNavItem("Lịch sử thẻ", Icons.Rounded.History, currentScreen == Screen.CardHistory) { navigator.navigateTo(Screen.CardHistory) }
                     SidebarNavItem("Vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.PayMonthlyTicket) { navigator.navigateTo(Screen.PayMonthlyTicket) }
                     SidebarNavItem("Đổi mã PIN", Icons.Rounded.Password, currentScreen == Screen.UserUpdatePin) { navigator.navigateTo(Screen.UserUpdatePin) }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton("Cổng vào / ra", { navigator.navigateTo(Screen.Login) }, Modifier.fillMaxWidth(), leadingIcon = Icons.Rounded.ArrowBack)
+                SecondaryButton("Bản đồ & Cổng", { navigator.navigateTo(Screen.Login) }, Modifier.fillMaxWidth(), leadingIcon = Icons.Rounded.ArrowBack)
                 SecondaryButton(
                     text = "Rút thẻ",
                     onClick = {

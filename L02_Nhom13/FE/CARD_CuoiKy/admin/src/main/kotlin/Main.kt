@@ -14,16 +14,13 @@ import androidx.compose.material.Icon
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
@@ -31,16 +28,20 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import data.api.RetrofitInstance
 import data.repository.LoginRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import screen.*
 import ui.*
 import utils.CardManager
 import viewmodel.LoginScreenModel
-import viewmodel.ManageCardViewModel
 
 sealed class Screen {
     object Login : Screen()
     object ConnectCard : Screen()
     object FeatureMenu : Screen()
+    object CardList : Screen()
+    object ManageGames : Screen()
     object Dashboard : Screen()
     object CreateCard : Screen()
     object ManageCard : Screen()
@@ -52,7 +53,7 @@ sealed class Screen {
 
 class Navigator {
     var currentScreen by mutableStateOf<Screen>(
-        if (utils.AuthPrefs.isLoggedIn()) Screen.ConnectCard else Screen.Login
+        if (utils.AuthPrefs.isLoggedIn()) Screen.CardList else Screen.Login
     )
 
     fun navigateTo(screen: Screen) {
@@ -66,7 +67,6 @@ fun App() {
     val loginRepository = remember { LoginRepository(RetrofitInstance.loginApi) }
     val loginScreenModel = remember { LoginScreenModel(loginRepository) }
     val cardRepository = remember { data.repository.CardRepository(RetrofitInstance.cardApi) }
-    val manageCardViewModel = remember { ManageCardViewModel(cardRepository) }
 
     ParkTheme {
         Crossfade(
@@ -78,6 +78,8 @@ fun App() {
                 Screen.Login -> LoginScreen(loginScreenModel, navigator)
                 Screen.ConnectCard -> ConnectCardScreen(navigator)
                 Screen.FeatureMenu,
+                Screen.CardList,
+                Screen.ManageGames,
                 Screen.ViewCardInfo,
                 Screen.CreateCard,
                 Screen.ManageCard,
@@ -85,7 +87,7 @@ fun App() {
                 Screen.UpdateExpired,
                 Screen.UpdatePin,
                 Screen.Dashboard -> AdminWorkspaceShell(
-                    currentScreen = if (screen == Screen.FeatureMenu) Screen.ViewCardInfo else screen,
+                    currentScreen = if (screen == Screen.FeatureMenu) Screen.CardList else screen,
                     navigator = navigator,
                     cardRepository = cardRepository
                 )
@@ -100,13 +102,55 @@ private fun AdminWorkspaceShell(
     navigator: Navigator,
     cardRepository: data.repository.CardRepository
 ) {
+    val isCardRequiredScreen = currentScreen !in listOf(Screen.CardList, Screen.ManageGames)
+    val isCardConnected = CardManager.isConnectedState && CardManager.activeCard != null
+    val scope = rememberCoroutineScope()
+    var isConnecting by remember { mutableStateOf(false) }
+    var connectError by remember { mutableStateOf<String?>(null) }
+
+    fun connectCardInline() {
+        scope.launch {
+            isConnecting = true
+            connectError = null
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    CardManager.connectInline()
+                }
+                if (res.isEmpty) {
+                    navigator.navigateTo(Screen.CreateCard)
+                } else {
+                    if (res.dbId != null) {
+                        val status = cardRepository.getCardStatus(res.dbId).getOrNull()
+                        if (status != null && !status.fullName.isNullOrBlank()) {
+                            CardManager.connectedCardLabel = "Đang cắm: Thẻ #${res.dbId} — ${status.fullName}"
+                        }
+                    }
+                    navigator.navigateTo(Screen.ManageCard)
+                }
+            } catch (e: Exception) {
+                connectError = e.message ?: "Không thể kết nối đầu đọc"
+            } finally {
+                isConnecting = false
+            }
+        }
+    }
+
+    // Tự động giải phóng đầu đọc khi vào các màn quản trị không cần thẻ
+    LaunchedEffect(currentScreen) {
+        connectError = null
+        if (!isCardRequiredScreen && CardManager.activeCard != null) {
+            CardManager.pauseWatcher()
+            CardManager.disconnect()
+        }
+    }
+
     Row(modifier = Modifier.fillMaxSize().background(ParkColors.Background)) {
         Column(
-            modifier = Modifier.width(260.dp).fillMaxHeight().background(ParkColors.Surface)
+            modifier = Modifier.width(268.dp).fillMaxHeight().background(ParkColors.Surface)
                 .border(1.dp, ParkColors.Border).padding(horizontal = 16.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ParkColors.Primary),
@@ -119,16 +163,44 @@ private fun AdminWorkspaceShell(
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(ParkColors.SuccessBg).border(1.dp, ParkColors.SuccessBorder, RoundedCornerShape(10.dp))
+                        .background(if (isCardConnected) ParkColors.SuccessBg else ParkColors.SurfaceMuted)
+                        .border(1.dp, if (isCardConnected) ParkColors.SuccessBorder else ParkColors.Border, RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.CheckCircle, null, tint = ParkColors.Success, modifier = Modifier.size(18.dp))
-                    Text("Thẻ đã kết nối", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ParkColors.Success)
+                    Icon(
+                        if (isCardConnected) Icons.Rounded.CheckCircle else Icons.Rounded.SensorsOff,
+                        null,
+                        tint = if (isCardConnected) ParkColors.Success else ParkColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        if (isCardConnected) (CardManager.connectedCardLabel ?: "Thẻ đã kết nối") else "Chưa cắm thẻ",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isCardConnected) ParkColors.Success else ParkColors.TextSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+
+                if (connectError != null && !isCardRequiredScreen) {
+                    Text(connectError!!, fontSize = 11.sp, color = ParkColors.Error)
+                }
+
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+
+                Text("QUẢN TRỊ HỆ THỐNG", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    SidebarNavItem("Danh sách thẻ", Icons.Rounded.CreditScore, currentScreen == Screen.CardList) { navigator.navigateTo(Screen.CardList) }
+                    SidebarNavItem("Quản lý trò chơi", Icons.Rounded.Attractions, currentScreen == Screen.ManageGames) { navigator.navigateTo(Screen.ManageGames) }
+                }
+
+                Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
+
+                Text("THAO TÁC THẺ TẠI QUẦY", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
                     SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
                     SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.ManageCard) { navigator.navigateTo(Screen.ManageCard) }
@@ -138,35 +210,69 @@ private fun AdminWorkspaceShell(
                     SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.Dashboard) { navigator.navigateTo(Screen.Dashboard) }
                 }
             }
-            SecondaryButton(
-                text = "Ngắt kết nối thẻ",
-                onClick = {
-                    CardManager.disconnect()
-                    navigator.navigateTo(Screen.ConnectCard)
-                },
-                leadingIcon = Icons.Rounded.LinkOff,
-                textColor = ParkColors.Error,
-                borderColor = ParkColors.ErrorBorder,
-                modifier = Modifier.fillMaxWidth()
-            )
+
+            if (isCardConnected) {
+                SecondaryButton(
+                    text = "Ngắt kết nối thẻ",
+                    onClick = {
+                        CardManager.disconnect()
+                        navigator.navigateTo(Screen.CardList)
+                    },
+                    leadingIcon = Icons.Rounded.LinkOff,
+                    textColor = ParkColors.Error,
+                    borderColor = ParkColors.ErrorBorder,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                PrimaryButton(
+                    text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ",
+                    onClick = { connectCardInline() },
+                    enabled = !isConnecting,
+                    isLoading = isConnecting,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
+
         Box(modifier = Modifier.weight(1f).fillMaxHeight().padding(28.dp)) {
-            AnimatedContent(
-                targetState = currentScreen,
-                transitionSpec = {
-                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                        slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { 18 })
-                        .togetherWith(fadeOut(tween(100)))
+            if (isCardRequiredScreen && !isCardConnected) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    AppCard(modifier = Modifier.width(440.dp)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Icon(Icons.Rounded.Contactless, null, tint = ParkColors.Primary, modifier = Modifier.size(48.dp))
+                            Text("Chưa kết nối thẻ trên đầu đọc", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+                            Text("Đặt thẻ lên đầu đọc PC/SC và nhấn Kết nối thẻ ngay tại đây.", fontSize = 13.sp, color = ParkColors.TextSecondary)
+                            StatusBanner(connectError, isError = true)
+                            PrimaryButton(
+                                text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ ngay",
+                                onClick = { connectCardInline() },
+                                enabled = !isConnecting,
+                                isLoading = isConnecting,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
-            ) { active ->
-                when (active) {
-                    Screen.Dashboard -> UnlockCardScreen(navigator, cardRepository)
-                    Screen.CreateCard -> CreateCardScreen(navigator)
-                    Screen.ManageCard -> ManageCardScreen(navigator, cardRepository)
-                    Screen.DepositMoney -> DepositMoneyScreen(navigator, cardRepository)
-                    Screen.UpdatePin -> UpdatePinScreen(navigator, cardRepository)
-                    Screen.UpdateExpired -> UpdateExpiredScreen(navigator, cardRepository)
-                    else -> ViewCardInfoScreen(navigator)
+            } else {
+                AnimatedContent(
+                    targetState = currentScreen,
+                    transitionSpec = {
+                        (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { 18 })
+                            .togetherWith(fadeOut(tween(100)))
+                    }
+                ) { active ->
+                    when (active) {
+                        Screen.CardList -> CardListScreen(cardRepository)
+                        Screen.ManageGames -> ManageGamesScreen(cardRepository)
+                        Screen.Dashboard -> UnlockCardScreen(navigator, cardRepository)
+                        Screen.CreateCard -> CreateCardScreen(navigator)
+                        Screen.ManageCard -> ManageCardScreen(navigator, cardRepository)
+                        Screen.DepositMoney -> DepositMoneyScreen(navigator, cardRepository)
+                        Screen.UpdatePin -> UpdatePinScreen(navigator, cardRepository)
+                        Screen.UpdateExpired -> UpdateExpiredScreen(navigator, cardRepository)
+                        else -> ViewCardInfoScreen(navigator)
+                    }
                 }
             }
         }
@@ -180,7 +286,7 @@ fun main() = application {
             exitApplication()
         },
         title = "Thẻ Công Viên — Quản trị viên",
-        state = rememberWindowState(width = 1200.dp, height = 780.dp)
+        state = rememberWindowState(width = 1220.dp, height = 800.dp)
     ) {
         App()
     }

@@ -61,24 +61,42 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
             errorText = null
             successText = null
             try {
-                // Get signature from backend (giống UpdatePinScreen)
-                val token = AuthPrefs.getToken()
-                val dataJson = """{"action":"reset_pin"}"""
-                val response = repository.signSensitiveOperation(
-                    token,
-                    SignSensitiveOperationRequest(
-                        operation = "reset_pin",
-                        data = dataJson
+                val dbId = withContext(Dispatchers.IO) {
+                    // 1. Mở masterKey bằng System Secret (không cần PIN cũ)
+                    val secretOk = CardManager.verifySystemSecret()
+                    if (!secretOk) throw Exception("Không xác thực được System Secret trên thẻ")
+
+                    // 2. Xin chữ ký reset_pin từ Backend -> INS 0x09 (đưa tries về 5)
+                    val token = AuthPrefs.getToken()
+                    val resetResp = repository.signSensitiveOperation(
+                        token,
+                        SignSensitiveOperationRequest(operation = "reset_pin", data = """{"action":"reset_pin"}""")
                     )
-                )
+                    CardManager.resetPinOnCard(
+                        Base64.getDecoder().decode(resetResp.message),
+                        Base64.getDecoder().decode(resetResp.signature)
+                    )
 
-                val messageBytes = Base64.getDecoder().decode(response.message)
-                val sigBytes = Base64.getDecoder().decode(response.signature)
+                    // 3. Xin chữ ký update_pin -> INS 0x03 (đặt lại PIN mặc định 123456 & wrap lại masterKey)
+                    val defaultPin = "123456"
+                    val pinResp = repository.signSensitiveOperation(
+                        token,
+                        SignSensitiveOperationRequest(operation = "update_pin", data = """{"newPin":"$defaultPin"}""")
+                    )
+                    CardManager.updatePinOnCard(
+                        Base64.getDecoder().decode(pinResp.message),
+                        Base64.getDecoder().decode(pinResp.signature),
+                        defaultPin
+                    )
 
-                // Reset PIN on card
-                CardManager.resetPinOnCard(messageBytes, sigBytes)
+                    CardManager.getDatabaseId().toIntOrNull()
+                        ?: throw Exception("Không đọc được ID thẻ từ chip")
+                }
 
-                successText = "✅ Mở khóa thẻ thành công!\nThẻ đã được reset về 5 lần thử."
+                // 4. Mở khóa & bật mustChangePin = true trên Backend
+                repository.unlockPin(dbId).getOrThrow()
+
+                successText = "✅ Mở khóa thẻ #$dbId thành công!\nPIN đã được đặt lại về mặc định 123456 (khách phải đổi khi đăng nhập)."
             } catch (e: Exception) {
                 errorText = "❌ Lỗi mở khóa: ${e.message}"
                 e.printStackTrace()
@@ -174,7 +192,7 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
                                         modifier = Modifier.padding(bottom = 4.dp)
                                     )
                                     Text(
-                                        text = "• Chức năng này chỉ reset số lần thử\n• PIN cũ vẫn được giữ nguyên\n• Sau khi mở khóa, user dùng PIN cũ để đăng nhập",
+                                        text = "• Mở khóa bộ đếm sai PIN (về 5 lần thử)\n• Tự động cấp lại PIN mặc định 123456 (không cần PIN cũ)\n• Khách hàng sẽ phải đổi PIN mới khi đăng nhập lại",
                                         fontSize = 12.sp,
                                         color = ui.ParkColors.TextSecondary,
                                         lineHeight = 18.sp

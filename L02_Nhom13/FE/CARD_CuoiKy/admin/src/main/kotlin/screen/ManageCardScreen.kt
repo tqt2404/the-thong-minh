@@ -53,12 +53,22 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
 
     val scope = rememberCoroutineScope()
 
+    val totalInfoBytes by derivedStateOf {
+        listOf(
+            fullName.toByteArray(Charsets.UTF_8).size,
+            dateOfBirth.toByteArray(Charsets.UTF_8).size,
+            address.toByteArray(Charsets.UTF_8).size,
+            phoneNumber.toByteArray(Charsets.UTF_8).size
+        ).sumOf { 1 + it }
+    }
+
     // Cờ enable cho cập nhật thông tin
     val isUpdateInfoEnabled by derivedStateOf {
         isValidPhoneNumber(phoneNumber)
                 && fullName.isNotBlank()
-                && dateOfBirth.isNotBlank()
+                && isValidBirthDate(dateOfBirth)
                 && address.isNotBlank()
+                && totalInfoBytes <= 115
     }
 
     if (showDatePicker) {
@@ -94,7 +104,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
             val buf = resp.data
             var offset = 0
             fun getField(): String {
-                val len = buf[offset].toInt()
+                val len = buf[offset].toInt() and 0xFF
                 val v = buf.copyOfRange(offset + 1, offset + 1 + len).toString(Charsets.UTF_8)
                 offset += 1 + len
                 return v
@@ -127,27 +137,26 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
             updateStatus = null
             try {
                 val token = AuthPrefs.getToken()
-                val dataJson = """{"fullName":"$fullName","dateOfBirth":"$dateOfBirth","address":"$address","phoneNumber":"$phoneNumber"}"""
-
-                val req = SignSensitiveOperationRequest(
-                    operation = "update_info",
-                    data = dataJson
-                )
-
-                val sigRes = cardRepository.signSensitiveOperation(token, req)
-
-                val messageBytes = java.util.Base64.getDecoder().decode(sigRes.message)
-                val sigBytes = java.util.Base64.getDecoder().decode(sigRes.signature)
-
-                val buffer = CardManager.buildUpdateInfoBuffer(
-                    msgBytes = messageBytes,
-                    sigBytes = sigBytes,
-                    fullName = fullName,
-                    dateOfBirth = dateOfBirth,
-                    address = address,
-                    phoneNumber = phoneNumber
-                )
-                CardManager.updateCardInfoToCard(buffer)
+                val dbId = withContext(Dispatchers.IO) {
+                    val dataJson = """{"fullName":"$fullName","dateOfBirth":"$dateOfBirth","address":"$address","phoneNumber":"$phoneNumber"}"""
+                    val req = SignSensitiveOperationRequest(operation = "update_info", data = dataJson)
+                    val sigRes = cardRepository.signSensitiveOperation(token, req)
+                    val messageBytes = java.util.Base64.getDecoder().decode(sigRes.message)
+                    val sigBytes = java.util.Base64.getDecoder().decode(sigRes.signature)
+                    val buffer = CardManager.buildUpdateInfoBuffer(
+                        msgBytes = messageBytes,
+                        sigBytes = sigBytes,
+                        fullName = fullName,
+                        dateOfBirth = dateOfBirth,
+                        address = address,
+                        phoneNumber = phoneNumber
+                    )
+                    CardManager.updateCardInfoToCard(buffer)
+                    CardManager.getDatabaseId().toIntOrNull()
+                }
+                if (dbId != null) {
+                    cardRepository.updateProfile(id = dbId, fullName = fullName, phoneNumber = phoneNumber)
+                }
                 updateStatus = "Cập nhật thông tin thành công!"
             } catch (e: Exception) {
                 errorText = "Lỗi cập nhật thông tin: ${e.message}"
@@ -171,7 +180,14 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                 if (avatarData.size > 8192) {
                     throw Exception("Kích thước ảnh vượt quá 8192 bytes!")
                 }
-                CardManager.updateAvatarOnCard(avatarData)
+                val dbId = withContext(Dispatchers.IO) {
+                    CardManager.updateAvatarOnCard(avatarData)
+                    CardManager.getDatabaseId().toIntOrNull()
+                }
+                if (dbId != null) {
+                    val b64 = java.util.Base64.getEncoder().encodeToString(avatarData)
+                    cardRepository.updateAvatar(dbId, b64)
+                }
                 updateStatus = "Cập nhật ảnh đại diện thành công!"
             } catch (e: Exception) {
                 errorText = "Lỗi cập nhật ảnh: ${e.message}"
@@ -384,6 +400,14 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                                                     )
                                                 }
 
+                                                if (dateOfBirth.isNotEmpty() && !isValidBirthDate(dateOfBirth)) {
+                                                    Text(
+                                                        "Ngày sinh không hợp lệ hoặc >= ngày hiện tại",
+                                                        color = Color.Red,
+                                                        fontSize = 12.sp
+                                                    )
+                                                }
+
                                                 Spacer(modifier = Modifier.height(18.dp))
                                                 FormTextField(
                                                     value = phoneNumber,
@@ -392,7 +416,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                                                 )
                                                 if (phoneNumber.isNotEmpty() && !isValidPhoneNumber(phoneNumber)) {
                                                     val msg = when {
-                                                        !phoneNumber.startsWith("0") -> "Số điện thoại phải bắt đầu bằng số 0"
+                                                        !Regex("^(03|05|07|08|09).*").matches(phoneNumber) -> "SĐT phải bắt đầu bằng 03, 05, 07, 08 hoặc 09"
                                                         phoneNumber.length != 10 -> "Số điện thoại phải đủ 10 số"
                                                         else -> "Số điện thoại không hợp lệ"
                                                     }

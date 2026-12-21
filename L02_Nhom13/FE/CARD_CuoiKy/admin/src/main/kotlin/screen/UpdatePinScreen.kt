@@ -68,19 +68,22 @@ fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
                 }
 
                 val token = AuthPrefs.getToken()
-                val dataJson = """{"newPin":"$newPin"}"""
-                val response = repository.signSensitiveOperation(
-                    token,
-                    SignSensitiveOperationRequest(
-                        operation = "update_pin",
-                        data = dataJson
+                val dbId = withContext(Dispatchers.IO) {
+                    CardManager.verifySystemSecret()
+                    val dataJson = """{"newPin":"$newPin"}"""
+                    val response = repository.signSensitiveOperation(
+                        token,
+                        SignSensitiveOperationRequest(operation = "update_pin", data = dataJson)
                     )
-                )
+                    val messageBytes = Base64.getDecoder().decode(response.message)
+                    val sigBytes = Base64.getDecoder().decode(response.signature)
+                    CardManager.updatePinOnCard(messageBytes, sigBytes, newPin)
+                    CardManager.getDatabaseId().toIntOrNull()
+                }
 
-                val messageBytes = Base64.getDecoder().decode(response.message)
-                val sigBytes = Base64.getDecoder().decode(response.signature)
-
-                CardManager.updatePinOnCard(messageBytes, sigBytes, newPin)
+                if (dbId != null) {
+                    repository.updateProfile(id = dbId, mustChangePin = (newPin == "123456"))
+                }
 
                 successText = "Cập nhật PIN thành công!"
                 newPin = ""

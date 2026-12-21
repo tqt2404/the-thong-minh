@@ -165,7 +165,7 @@ fun LoginScreen(
             // Login success: điều hướng màn khác hoặc show thông tin
             if (loginState is viewmodel.LoginUiState.Success) {
                 LaunchedEffect(Unit) {
-                    navigator.navigateTo(Screen.ConnectCard)
+                    navigator.navigateTo(Screen.CardList)
                 }
             }
         }

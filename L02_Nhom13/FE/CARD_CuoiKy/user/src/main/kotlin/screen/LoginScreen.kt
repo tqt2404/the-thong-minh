@@ -40,7 +40,7 @@ fun LoginScreen(navigator: Navigator, repository: CardRepository) {
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.width(680.dp).padding(24.dp),
+            modifier = Modifier.width(760.dp).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             ui.AppCard(modifier = Modifier.fillMaxWidth(), padding = 16.dp) {

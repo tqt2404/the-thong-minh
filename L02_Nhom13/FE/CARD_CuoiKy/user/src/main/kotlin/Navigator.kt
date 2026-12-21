@@ -5,6 +5,7 @@ import androidx.compose.runtime.setValue
 enum class Screen {
     ConnectCard,
     Login,
+    ForceChangePin,
     FeatureMenu,
     ViewInfo,
     PayMonthlyTicket,

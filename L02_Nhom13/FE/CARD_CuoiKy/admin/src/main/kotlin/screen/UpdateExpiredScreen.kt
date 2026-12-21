@@ -68,22 +68,24 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
                     return@launch
                 }
 
-                // Get signature from backend
                 val token = AuthPrefs.getToken()
-                val dataJson = """{"newExpired":"$expiredDate"}"""
-                val response = repository.signSensitiveOperation(
-                    token,
-                    SignSensitiveOperationRequest(
-                        operation = "update_expired",
-                        data = dataJson
+                val dbId = withContext(Dispatchers.IO) {
+                    val dataJson = """{"newExpired":"$expiredDate"}"""
+                    val response = repository.signSensitiveOperation(
+                        token,
+                        SignSensitiveOperationRequest(operation = "update_expired", data = dataJson)
                     )
-                )
+                    val messageBytes = Base64.getDecoder().decode(response.message)
+                    val sigBytes = Base64.getDecoder().decode(response.signature)
+                    CardManager.updateExpiredOnCard(messageBytes, sigBytes, expiredDate)
+                    CardManager.getDatabaseId().toIntOrNull()
+                }
 
-                val messageBytes = Base64.getDecoder().decode(response.message)
-                val sigBytes = Base64.getDecoder().decode(response.signature)
-
-                // Update expired on card
-                CardManager.updateExpiredOnCard(messageBytes, sigBytes, expiredDate)
+                if (dbId != null) {
+                    val parts = expiredDate.split("/")
+                    val isoDate = "${parts[2]}-${parts[1]}-${parts[0]}"
+                    repository.updateProfile(id = dbId, expiredDate = isoDate)
+                }
 
                 successText = "Cập nhật hạn thẻ thành công!"
                 expiredDate = ""

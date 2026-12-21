@@ -1,7 +1,6 @@
 package data.repository
 
 import data.api.*
-import data.api.RetrofitInstance.cardApi
 
 class CardRepository(private val api: CardApi) {
     suspend fun verifyPayment(
@@ -10,45 +9,84 @@ class CardRepository(private val api: CardApi) {
         newBalance: Long,
         message: String,
         signature: String
-    ): VerifyPaymentResponse {
-        return api.verifyPayment(
-            VerifyPaymentRequest(
-                cardId = cardId,
-                amount = amount,
-                newBalance = newBalance,
-                message = message,
-                signature = signature
-            )
-        )
-    }
+    ): VerifyPaymentResponse = api.verifyPayment(
+        VerifyPaymentRequest(cardId, amount, newBalance, message, signature)
+    )
 
     suspend fun verifyUpdatePin(
         cardId: String,
         newPin: String,
         message: String,
         signature: String
-    ): VerifyUpdatePinResponse {
-        return cardApi.verifyUpdatePin(
-            VerifyUpdatePinRequest(
-                cardId = cardId,
-                newPin = newPin,
-                message = message,
-                signature = signature
-            )
-        )
-    }
+    ): VerifyUpdatePinResponse = api.verifyUpdatePin(
+        VerifyUpdatePinRequest(cardId, newPin, message, signature)
+    )
 
     suspend fun verifyCardAuth(
         cardId: String,
         message: String,
         signature: String
-    ): VerifyCardAuthResponse {
-        return api.verifyCardAuth(
-            VerifyCardAuthRequest(
-                cardId = cardId,
-                message = message,
-                signature = signature
-            )
-        )
+    ): VerifyCardAuthResponse = api.verifyCardAuth(
+        VerifyCardAuthRequest(cardId, message, signature)
+    )
+
+    suspend fun getCardStatus(cardId: Int): Result<CardStatusResponse> = runCatching {
+        api.getCardStatus(cardId)
+    }
+
+    suspend fun markPinLocked(cardId: Int) = runCatching {
+        api.markPinLocked(cardId)
+    }
+
+    suspend fun markPinChanged(cardId: Int, newPin: String, message: String, signature: String) = runCatching {
+        api.markPinChanged(cardId, PinChangedRequest(newPin, message, signature))
+    }
+
+    suspend fun gateEntry(
+        cardId: Int,
+        feeCharged: Long,
+        isMonthlyPass: Boolean,
+        message: String? = null,
+        signature: String? = null
+    ): Result<GateActionResponse> = runCatching {
+        api.gateEntry(GateActionRequest(cardId, feeCharged, isMonthlyPass, message, signature))
+    }
+
+    suspend fun gateExit(
+        cardId: Int,
+        message: String? = null,
+        signature: String? = null
+    ): Result<GateActionResponse> = runCatching {
+        api.gateExit(GateActionRequest(cardId = cardId, message = message, signature = signature))
+    }
+
+    suspend fun buyMonthlyPass(
+        cardId: Int,
+        amount: Long,
+        expiredDate: String,
+        months: Int,
+        message: String,
+        signature: String
+    ): Result<GateActionResponse> = runCatching {
+        api.buyMonthlyPass(BuyMonthlyPassRequest(cardId, amount, expiredDate, months, message, signature))
+    }
+
+    suspend fun getActiveGames(): Result<List<GameDTO>> = runCatching {
+        api.getActiveGames()
+    }
+
+    suspend fun playGame(
+        gameId: Int,
+        cardId: Int,
+        amount: Long,
+        newBalance: Long,
+        message: String,
+        signature: String
+    ): Result<PlayGameResponse> = runCatching {
+        api.playGame(gameId, PlayGameRequest(cardId, amount, newBalance, message, signature))
+    }
+
+    suspend fun getCardHistory(cardId: Int): Result<List<CardLogDTO>> = runCatching {
+        api.getCardHistory(cardId)
     }
 }

@@ -197,7 +197,7 @@ fun ViewInfoScreen(navigator: Navigator) {
                                     ui.InfoRow("Số điện thoại", phone.ifEmpty { "Chưa có dữ liệu" })
                                     ui.InfoRow(
                                         "Số dư",
-                                        "${formatVnAmount(balance).ifEmpty { "0" }} VNĐ",
+                                        formatVnAmount(balance).ifEmpty { "0 đ" },
                                         valueColor = ui.ParkColors.PrimaryDark
                                     )
                                     ui.InfoRow("Hạn sử dụng", expired.ifEmpty { "Chưa có dữ liệu" }, showDivider = false)

@@ -94,7 +94,7 @@ fun ConnectCardScreen(navigator: Navigator) {
                                 }
 
                                 if (!connectSuccess) {
-                                    errorMessage = "Không thể kết nối với thẻ. Vui lòng kiểm tra lại."
+                                    errorMessage = CardManager.lastErrorMessage ?: "Không thể kết nối với thẻ. Vui lòng kiểm tra lại."
                                     isLoading = false
                                     return@launch
                                 }
@@ -154,6 +154,31 @@ fun ConnectCardScreen(navigator: Navigator) {
                                     errorMessage = " Không thể lấy ID thẻ!"
                                     isLoading = false
                                     return@launch
+                                }
+
+                                // Kiểm tra trạng thái thẻ & PIN tries trước khi cho vào màn đăng nhập
+                                val cardIdInt = cardId.toIntOrNull()
+                                if (cardIdInt != null) {
+                                    val pinBlocked = withContext(Dispatchers.IO) {
+                                        runCatching { CardManager.isCardBlocked() }.getOrDefault(false)
+                                    }
+                                    if (pinBlocked) {
+                                        withContext(Dispatchers.IO) {
+                                            RetrofitInstance.cardRepository.markPinLocked(cardIdInt)
+                                        }
+                                    }
+                                    val statusRes = withContext(Dispatchers.IO) {
+                                        RetrofitInstance.cardRepository.getCardStatus(cardIdInt).getOrNull()
+                                    }
+                                    if (statusRes != null && statusRes.status != "ACTIVE") {
+                                        withContext(Dispatchers.Main) {
+                                            CardManager.disconnect()
+                                        }
+                                        val reason = statusRes.lockReason?.takeIf { it.isNotBlank() } ?: "Thẻ đang bị khóa"
+                                        errorMessage = "🔒 Thẻ #$cardIdInt đã bị khóa!\nLý do: $reason\nVui lòng liên hệ quầy Quản trị viên."
+                                        isLoading = false
+                                        return@launch
+                                    }
                                 }
 
                                 // Bước 5: Tạo message để ký (format: "auth:cardId:timestamp")
