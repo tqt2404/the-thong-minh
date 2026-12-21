@@ -568,6 +568,16 @@ object CardManager {
         }
         return true
     }
+
+    fun signDataWithCard(data: ByteArray): ByteArray {
+        val ch = activeChannel ?: throw Exception("No card channel!")
+        val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, data) // INS_CREATE_SIGNATURE
+        val resp = ch.transmit(cmd)
+        if (resp.sw != 0x9000) {
+            throw Exception("Sign failed. SW=${String.format("%04X", resp.sw)}")
+        }
+        return resp.data
+    }
     //------------------------------------------------------------------------------------------------------------------
     fun updateExpiredOnCard(
         messageBytes: ByteArray,

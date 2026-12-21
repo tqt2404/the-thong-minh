@@ -461,4 +461,72 @@ fun Route.parkRoutes() {
         }
         call.respond(logs)
     }
+
+    authenticate("auth-jwt") {
+        get("/admin/stats") {
+            if (!call.hasAdminRole()) return@get call.respond(HttpStatusCode.Forbidden, "Forbidden")
+            val stats = transaction {
+                val allCards = CardTable.select { CardTable.publicKey.isNotNull() }.toList()
+                val totalCards = allCards.size
+                val activeCards = allCards.count { it[CardTable.status] == "ACTIVE" }
+                val lockedCards = allCards.count { it[CardTable.status] == "LOCKED" }
+                val insidePark = allCards.count { it[CardTable.isInside] }
+
+                val allLogs = CardLogsTable.selectAll().toList()
+                val totalTopup = allLogs.filter { it[CardLogsTable.actionType] == "TOPUP" }.sumOf { it[CardLogsTable.amount] }
+                val totalServiceRevenue = allLogs
+                    .filter { it[CardLogsTable.actionType] in listOf("GATE_ENTRY", "MONTHLY_PASS", "GAME_PLAY") }
+                    .sumOf { it[CardLogsTable.amount] }
+
+                val gameLogsByDetail = allLogs
+                    .filter { it[CardLogsTable.actionType] == "GAME_PLAY" }
+                    .groupBy { it[CardLogsTable.detail].removePrefix("Chơi: ").trim() }
+
+                val gameStats = GamesTable.selectAll().orderBy(GamesTable.id, SortOrder.ASC).map { g ->
+                    val gName = g[GamesTable.name]
+                    val matched = gameLogsByDetail[gName].orEmpty()
+                    GameStatDTO(
+                        gameId = g[GamesTable.id].value,
+                        name = gName,
+                        status = g[GamesTable.status],
+                        pricePerTurn = g[GamesTable.pricePerTurn],
+                        playCount = matched.size,
+                        revenue = matched.sumOf { it[CardLogsTable.amount] }
+                    )
+                }
+
+                AdminStatsResponse(
+                    totalCards = totalCards,
+                    activeCards = activeCards,
+                    lockedCards = lockedCards,
+                    insidePark = insidePark,
+                    totalTopup = totalTopup,
+                    totalServiceRevenue = totalServiceRevenue,
+                    gameStats = gameStats
+                )
+            }
+            call.respond(stats)
+        }
+    }
 }
+
+@Serializable
+data class GameStatDTO(
+    val gameId: Int,
+    val name: String,
+    val status: String,
+    val pricePerTurn: Long,
+    val playCount: Int,
+    val revenue: Long
+)
+
+@Serializable
+data class AdminStatsResponse(
+    val totalCards: Int,
+    val activeCards: Int,
+    val lockedCards: Int,
+    val insidePark: Int,
+    val totalTopup: Long,
+    val totalServiceRevenue: Long,
+    val gameStats: List<GameStatDTO>
+)

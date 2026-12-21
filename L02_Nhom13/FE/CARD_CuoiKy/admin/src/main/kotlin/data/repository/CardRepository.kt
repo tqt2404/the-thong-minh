@@ -83,8 +83,8 @@ class CardRepository(private val api: CardApi) {
         if (!resp.isSuccessful) throw Exception(resp.errorBody()?.string() ?: "Lỗi mở khóa PIN")
     }
 
-    suspend fun topupCard(id: Int, amount: Long): Result<TopupCardResponse> = runCatching {
-        val resp = api.topupCard(authHeader(), id, TopupCardRequest(amount))
+    suspend fun topupCard(id: Int, amount: Long, message: String, signature: String): Result<TopupCardResponse> = runCatching {
+        val resp = api.topupCard(authHeader(), id, TopupCardRequest(amount, message, signature))
         if (resp.isSuccessful && resp.body() != null) resp.body()!!
         else throw Exception(resp.errorBody()?.string() ?: "Lỗi nạp tiền lên hệ thống")
     }
@@ -121,6 +121,12 @@ class CardRepository(private val api: CardApi) {
     suspend fun deleteGame(id: Int): Result<Unit> = runCatching {
         val resp = api.deleteGame(authHeader(), id)
         if (!resp.isSuccessful) throw Exception(resp.errorBody()?.string() ?: "Lỗi xóa trò chơi")
+    }
+
+    suspend fun getAdminStats(): Result<AdminStatsResponse> = runCatching {
+        val resp = api.getAdminStats(authHeader())
+        if (resp.isSuccessful && resp.body() != null) resp.body()!!
+        else throw Exception(resp.errorBody()?.string() ?: "Lỗi tải thống kê")
     }
 
     suspend fun signSensitiveOperation(token: String, req: SignSensitiveOperationRequest): SignSensitiveOperationResponse {

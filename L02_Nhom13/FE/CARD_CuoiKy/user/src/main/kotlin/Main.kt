@@ -50,6 +50,7 @@ fun App() {
                 Screen.FeatureMenu,
                 Screen.ViewInfo,
                 Screen.PayMonthlyTicket,
+                Screen.TopUpZaloPay,
                 Screen.CardHistory,
                 Screen.UserUpdatePin -> UserWorkspaceShell(
                     currentScreen = if (screen == Screen.FeatureMenu) Screen.ViewInfo else screen,
@@ -98,6 +99,7 @@ private fun UserWorkspaceShell(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SidebarNavItem("Thẻ thành viên", Icons.Rounded.Badge, currentScreen == Screen.ViewInfo) { navigator.navigateTo(Screen.ViewInfo) }
                     SidebarNavItem("Lịch sử thẻ", Icons.Rounded.History, currentScreen == Screen.CardHistory) { navigator.navigateTo(Screen.CardHistory) }
+                    SidebarNavItem("Nạp tiền ZaloPay", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.TopUpZaloPay) { navigator.navigateTo(Screen.TopUpZaloPay) }
                     SidebarNavItem("Vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.PayMonthlyTicket) { navigator.navigateTo(Screen.PayMonthlyTicket) }
                     SidebarNavItem("Đổi mã PIN", Icons.Rounded.Password, currentScreen == Screen.UserUpdatePin) { navigator.navigateTo(Screen.UserUpdatePin) }
                 }
@@ -127,6 +129,7 @@ private fun UserWorkspaceShell(
                 }
             ) { active ->
                 when (active) {
+                    Screen.TopUpZaloPay -> UserTopUpZaloPayScreen(cardRepository)
                     Screen.CardHistory -> CardHistoryScreen(cardRepository)
                     Screen.PayMonthlyTicket -> PayMonthlyTicketScreen(navigator, cardRepository)
                     Screen.UserUpdatePin -> UserUpdatePinScreen(navigator, cardRepository)

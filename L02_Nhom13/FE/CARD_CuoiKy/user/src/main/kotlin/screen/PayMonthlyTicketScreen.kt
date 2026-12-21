@@ -122,32 +122,23 @@ fun PayMonthlyTicketScreen(navigator: Navigator, repository: CardRepository) {
                     val cardSignature = CardManager.signDataWithCard(txMessageBytes)
                     val msgEncoded = Base64.getEncoder().encodeToString(txMessageBytes)
                     val sigEncoded = Base64.getEncoder().encodeToString(cardSignature)
-
-                    val response = repository.verifyPayment(
-                        cardId = dbId,
-                        amount = paymentAmount,
-                        newBalance = newBalance,
-                        message = msgEncoded,
-                        signature = sigEncoded
-                    )
-                    if (!response.success) {
-                        throw Exception("Backend verification failed")
-                    }
-
-                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
-                    CardManager.updateExpiredOnCard(expiryDateForCard)
                     Triple(dbId, msgEncoded, sigEncoded)
                 }
 
-                dbIdStr.toIntOrNull()?.let { id ->
-                    repository.buyMonthlyPass(
-                        cardId = id,
-                        amount = paymentAmount,
-                        expiredDate = expiryDateForCard,
-                        months = selectedPackage.months,
-                        message = msgB64,
-                        signature = sigB64
-                    )
+                val dbIdInt = dbIdStr.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ")
+                val buyRes = repository.buyMonthlyPass(
+                    cardId = dbIdInt,
+                    amount = paymentAmount,
+                    expiredDate = expiryDateForCard,
+                    months = selectedPackage.months,
+                    message = msgB64,
+                    signature = sigB64
+                ).getOrThrow()
+                if (!buyRes.success) throw Exception(buyRes.message)
+
+                withContext(Dispatchers.IO) {
+                    CardManager.updateMoneyOnCardDirect(newBalance.toString())
+                    CardManager.updateExpiredOnCard(expiryDateForCard)
                 }
 
                 currentBalance = newBalance

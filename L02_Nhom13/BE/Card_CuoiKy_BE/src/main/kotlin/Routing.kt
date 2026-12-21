@@ -39,5 +39,6 @@ fun Application.configureRouting() {
         updatePinRoutes()
         cardAuthRoutes()
         parkRoutes()
+        zaloPayRoutes(this@configureRouting.environment.config)
     }
 }

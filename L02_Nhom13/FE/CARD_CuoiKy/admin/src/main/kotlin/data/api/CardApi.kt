@@ -34,7 +34,11 @@ data class UpdateCardStatusRequest(
     val lockReason: String? = null
 )
 
-data class TopupCardRequest(val amount: Long)
+data class TopupCardRequest(
+    val amount: Long,
+    val message: String? = null,
+    val signature: String? = null
+)
 data class TopupCardResponse(
     val success: Boolean,
     val balance: Long
@@ -75,6 +79,25 @@ data class GameUpsertRequest(
     val name: String,
     val pricePerTurn: Long,
     val status: String = "ACTIVE"
+)
+
+data class GameStatDTO(
+    val gameId: Int,
+    val name: String,
+    val status: String,
+    val pricePerTurn: Long,
+    val playCount: Int,
+    val revenue: Long
+)
+
+data class AdminStatsResponse(
+    val totalCards: Int,
+    val activeCards: Int,
+    val lockedCards: Int,
+    val insidePark: Int,
+    val totalTopup: Long,
+    val totalServiceRevenue: Long,
+    val gameStats: List<GameStatDTO>
 )
 
 interface CardApi {
@@ -170,6 +193,9 @@ interface CardApi {
         @Header("Authorization") token: String,
         @Path("id") id: Int
     ): Response<ApiResponse>
+
+    @GET("/admin/stats")
+    suspend fun getAdminStats(@Header("Authorization") token: String): Response<AdminStatsResponse>
 
     @POST("/sign-sensitive")
     suspend fun signSensitiveOperation(

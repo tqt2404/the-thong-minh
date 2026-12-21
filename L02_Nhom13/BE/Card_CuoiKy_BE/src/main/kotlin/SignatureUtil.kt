@@ -57,12 +57,18 @@ object SignatureUtil {
             }
             idx++
 
-            val extractedHash = extractHashFromDigestInfo(decryptedBytes, idx) ?: return false
+            val extractedHash = extractHashFromDigestInfo(decryptedBytes, idx) ?: run {
+                println("[RSA] VERIFY FAILED (invalid DigestInfo) msg='${String(message, Charsets.UTF_8).take(80)}'")
+                return false
+            }
             val md = MessageDigest.getInstance("SHA-1")
             val computedHash = md.digest(message)
-            extractedHash.contentEquals(computedHash)
+            val ok = extractedHash.contentEquals(computedHash)
+            val msgPreview = String(message, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E]"), ".")
+            println("[RSA] VERIFY ${if (ok) "OK" else "FAILED"} | msg='$msgPreview' | sigLen=${signature.size}")
+            ok
         } catch (e: Exception) {
-            println("Signature verification error: ${e.message}")
+            println("[RSA] VERIFY ERROR: ${e.message}")
             false
         }
     }

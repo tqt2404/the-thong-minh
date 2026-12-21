@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -24,6 +25,8 @@ import kotlinx.coroutines.withContext
 import ui.ParkColors
 import utils.CardManager
 import utils.formatVnAmount
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun CardHistoryScreen(repository: CardRepository) {
@@ -83,14 +86,25 @@ fun CardHistoryScreen(repository: CardRepository) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(logs, key = { it.id }) { log ->
                     val isTopup = log.actionType == "TOPUP"
-                    val badgeLabel = when (log.actionType) {
-                        "TOPUP" -> "NẠP TIỀN"
-                        "GATE_ENTRY" -> "VÀO CỔNG"
-                        "GATE_EXIT" -> "RA CỔNG"
-                        "MONTHLY_PASS" -> "VÉ THÁNG"
-                        "GAME_PLAY" -> "CHƠI GAME"
-                        else -> log.actionType
+                    val (badgeLabel, badgeBg, badgeFg) = when (log.actionType) {
+                        "TOPUP" -> Triple("Nạp tiền", ParkColors.SuccessBg, ParkColors.Success)
+                        "GATE_ENTRY" -> Triple("Vào cổng", ParkColors.PrimarySoft, ParkColors.PrimaryDark)
+                        "GATE_EXIT" -> Triple("Ra cổng", Color(0xFFFEF3C7), Color(0xFFB45309))
+                        "MONTHLY_PASS" -> Triple("Vé tháng", Color(0xFFFCE7F3), Color(0xFFBE185D))
+                        "GAME_PLAY" -> Triple("Chơi game", Color(0xFFEDE9FE), Color(0xFF6D28D9))
+                        else -> Triple(log.actionType, ParkColors.SurfaceMuted, ParkColors.TextSecondary)
                     }
+                    val (shortTitle, codeMeta) = if (isTopup && log.detail.contains("ZaloPay", ignoreCase = true)) {
+                        val zp = Regex("""ZP:\s*([A-Za-z0-9_]+)""").find(log.detail)?.groupValues?.getOrNull(1)
+                        Pair("Nạp tiền qua ZaloPay", zp?.let { "Mã ZP: $it" })
+                    } else {
+                        Pair(log.detail, null)
+                    }
+                    val timeStr = runCatching {
+                        LocalDateTime.parse(log.createdAt.take(19)).format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
+                    }.getOrElse { log.createdAt.take(16).replace('T', ' ') }
+                    val metaLine = listOfNotNull(codeMeta, timeStr).joinToString(" • ")
+
                     Card(
                         modifier = Modifier.fillMaxWidth().border(1.dp, ParkColors.Border, RoundedCornerShape(12.dp)),
                         shape = RoundedCornerShape(12.dp),
@@ -107,29 +121,25 @@ fun CardHistoryScreen(repository: CardRepository) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isTopup) ParkColors.SuccessBg else ParkColors.PrimarySoft)
+                                            .background(badgeBg)
                                             .padding(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
-                                        Text(
-                                            badgeLabel,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isTopup) ParkColors.Success else ParkColors.PrimaryDark
-                                        )
+                                        Text(badgeLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = badgeFg, maxLines = 1, softWrap = false)
                                     }
-                                    Text(log.detail, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ParkColors.TextPrimary)
+                                    Text(shortTitle, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = ParkColors.TextPrimary, maxLines = 1)
                                 }
-                                Text(log.createdAt.take(19).replace('T', ' '), fontSize = 12.sp, color = ParkColors.TextSecondary)
+                                Text(metaLine, fontSize = 12.sp, color = ParkColors.TextSecondary, maxLines = 1)
                             }
-
+                            Spacer(Modifier.width(12.dp))
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
                                     if (log.amount > 0L) "${if (isTopup) "+" else "-"}${formatVnAmount(log.amount.toString())}" else "0 đ",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
-                                    color = if (isTopup) ParkColors.Success else ParkColors.TextPrimary
+                                    color = if (isTopup) ParkColors.Success else ParkColors.TextPrimary,
+                                    maxLines = 1, softWrap = false
                                 )
-                                Text("Số dư sau: ${formatVnAmount(log.balanceAfter.toString())}", fontSize = 12.sp, color = ParkColors.TextSecondary)
+                                Text("Số dư sau: ${formatVnAmount(log.balanceAfter.toString())}", fontSize = 12.sp, color = ParkColors.TextSecondary, maxLines = 1, softWrap = false)
                             }
                         }
                     }

@@ -89,4 +89,27 @@ class CardRepository(private val api: CardApi) {
     suspend fun getCardHistory(cardId: Int): Result<List<CardLogDTO>> = runCatching {
         api.getCardHistory(cardId)
     }
+
+    suspend fun createZaloPayOrder(
+        cardId: Int,
+        amount: Long,
+        message: String,
+        signature: String
+    ): Result<ZaloPayCreateResponse> = runCatching {
+        api.createZaloPayOrder(ZaloPayCreateRequest(cardId, amount, message, signature))
+    }
+
+    suspend fun getZaloPayStatus(orderId: String): Result<ZaloPayStatusResponse> = runCatching {
+        api.getZaloPayStatus(orderId)
+    }
+
+    suspend fun confirmZaloPayOrder(
+        orderId: String,
+        cardId: Int,
+        newBalance: Long,
+        message: String,
+        signature: String
+    ): Result<ZaloPayConfirmResponse> = runCatching {
+        api.confirmZaloPayOrder(ZaloPayConfirmRequest(orderId, cardId, newBalance, message, signature))
+    }
 }

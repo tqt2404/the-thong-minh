@@ -42,6 +42,7 @@ sealed class Screen {
     object FeatureMenu : Screen()
     object CardList : Screen()
     object ManageGames : Screen()
+    object Stats : Screen()
     object Dashboard : Screen()
     object CreateCard : Screen()
     object ManageCard : Screen()
@@ -80,6 +81,7 @@ fun App() {
                 Screen.FeatureMenu,
                 Screen.CardList,
                 Screen.ManageGames,
+                Screen.Stats,
                 Screen.ViewCardInfo,
                 Screen.CreateCard,
                 Screen.ManageCard,
@@ -102,7 +104,7 @@ private fun AdminWorkspaceShell(
     navigator: Navigator,
     cardRepository: data.repository.CardRepository
 ) {
-    val isCardRequiredScreen = currentScreen !in listOf(Screen.CardList, Screen.ManageGames)
+    val isCardRequiredScreen = currentScreen !in listOf(Screen.CardList, Screen.ManageGames, Screen.Stats)
     val isCardConnected = CardManager.isConnectedState && CardManager.activeCard != null
     val scope = rememberCoroutineScope()
     var isConnecting by remember { mutableStateOf(false) }
@@ -195,11 +197,12 @@ private fun AdminWorkspaceShell(
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     SidebarNavItem("Danh sách thẻ", Icons.Rounded.CreditScore, currentScreen == Screen.CardList) { navigator.navigateTo(Screen.CardList) }
                     SidebarNavItem("Quản lý trò chơi", Icons.Rounded.Attractions, currentScreen == Screen.ManageGames) { navigator.navigateTo(Screen.ManageGames) }
+                    SidebarNavItem("Thống kê", Icons.Rounded.BarChart, currentScreen == Screen.Stats) { navigator.navigateTo(Screen.Stats) }
                 }
 
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
 
-                Text("THAO TÁC THẺ TẠI QUẦY", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
+                Text("QUẢN LÝ THẺ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
                     SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
@@ -265,6 +268,7 @@ private fun AdminWorkspaceShell(
                     when (active) {
                         Screen.CardList -> CardListScreen(cardRepository)
                         Screen.ManageGames -> ManageGamesScreen(cardRepository)
+                        Screen.Stats -> AdminStatsScreen(cardRepository)
                         Screen.Dashboard -> UnlockCardScreen(navigator, cardRepository)
                         Screen.CreateCard -> CreateCardScreen(navigator)
                         Screen.ManageCard -> ManageCardScreen(navigator, cardRepository)
