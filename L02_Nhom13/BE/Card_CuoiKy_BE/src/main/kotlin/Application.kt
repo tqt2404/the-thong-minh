@@ -18,7 +18,8 @@ fun Application.module() {
             AdminTable,
             CardTable,
             GamesTable,
-            CardLogsTable
+            CardLogsTable,
+            PaymentOrdersTable
         )
         seedDefaultGamesIfEmpty()
     }

@@ -130,6 +130,49 @@ data class CardLogDTO(
     val createdAt: String
 )
 
+@Serializable
+data class ZaloPayCreateRequest(
+    val cardId: Int,
+    val amount: Long,
+    val message: String,
+    val signature: String
+)
+
+@Serializable
+data class ZaloPayCreateResponse(
+    val success: Boolean,
+    val orderId: String? = null,
+    val payUrl: String? = null,
+    val message: String? = null
+)
+
+@Serializable
+data class ZaloPayStatusResponse(
+    val orderId: String,
+    val status: String,
+    val amount: Long,
+    val gatewayTransId: String? = null
+)
+
+@Serializable
+data class ZaloPayConfirmRequest(
+    val orderId: String,
+    val cardId: Int,
+    val newBalance: Long,
+    val message: String,
+    val signature: String
+)
+
+@Serializable
+data class ZaloPayConfirmResponse(
+    val success: Boolean,
+    val message: String = "",
+    val signature: String = "",
+    val balance: Long = 0L,
+    val gatewayTransId: String? = null,
+    val error: String? = null
+)
+
 interface CardApi {
     suspend fun verifyPayment(request: VerifyPaymentRequest): VerifyPaymentResponse
     suspend fun verifyUpdatePin(request: VerifyUpdatePinRequest): VerifyUpdatePinResponse
@@ -143,6 +186,9 @@ interface CardApi {
     suspend fun getActiveGames(): List<GameDTO>
     suspend fun playGame(gameId: Int, request: PlayGameRequest): PlayGameResponse
     suspend fun getCardHistory(cardId: Int): List<CardLogDTO>
+    suspend fun createZaloPayOrder(request: ZaloPayCreateRequest): ZaloPayCreateResponse
+    suspend fun getZaloPayStatus(orderId: String): ZaloPayStatusResponse
+    suspend fun confirmZaloPayOrder(request: ZaloPayConfirmRequest): ZaloPayConfirmResponse
 }
 
 class CardApiImpl(private val client: HttpClient, private val baseUrl: String) : CardApi {
@@ -216,5 +262,23 @@ class CardApiImpl(private val client: HttpClient, private val baseUrl: String) :
 
     override suspend fun getCardHistory(cardId: Int): List<CardLogDTO> {
         return client.get("$baseUrl/cards/$cardId/history").body()
+    }
+
+    override suspend fun createZaloPayOrder(request: ZaloPayCreateRequest): ZaloPayCreateResponse {
+        return client.post("$baseUrl/payment/zalopay/create") {
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }.body()
+    }
+
+    override suspend fun getZaloPayStatus(orderId: String): ZaloPayStatusResponse {
+        return client.get("$baseUrl/payment/zalopay/status/$orderId").body()
+    }
+
+    override suspend fun confirmZaloPayOrder(request: ZaloPayConfirmRequest): ZaloPayConfirmResponse {
+        return client.post("$baseUrl/payment/zalopay/confirm") {
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }.body()
     }
 }

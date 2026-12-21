@@ -1,6 +1,7 @@
 USE card_db;
 
 SET FOREIGN_KEY_CHECKS = 0;
+TRUNCATE TABLE payment_orders;
 TRUNCATE TABLE card_logs;
 TRUNCATE TABLE cards;
 SET FOREIGN_KEY_CHECKS = 1;

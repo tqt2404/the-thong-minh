@@ -9,6 +9,7 @@ enum class Screen {
     FeatureMenu,
     ViewInfo,
     PayMonthlyTicket,
+    TopUpZaloPay,
     UserUpdatePin,
     CardHistory
 }
