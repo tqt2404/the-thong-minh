@@ -23,6 +23,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import component.CardHistoryDialog
 import data.api.CardLogDTO
 import data.api.CardSummaryDTO
 import data.repository.CardRepository
@@ -295,148 +296,12 @@ fun CardListScreen(repository: CardRepository) {
 
     // Dialog chi tiết & lịch sử thẻ (kèm ảnh đại diện từ DB)
     historyTargetCard?.let { target ->
-        androidx.compose.ui.window.Dialog(onDismissRequest = { historyTargetCard = null }) {
-            Surface(
-                modifier = Modifier.width(560.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = ParkColors.Surface,
-                border = BorderStroke(1.dp, ParkColors.BorderStrong),
-                elevation = 8.dp
-            ) {
-                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (historyAvatar != null) {
-                                Image(
-                                    bitmap = historyAvatar!!,
-                                    contentDescription = "Avatar",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.size(50.dp).clip(CircleShape).border(1.5.dp, ParkColors.Primary, CircleShape)
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.size(50.dp).clip(CircleShape).background(ParkColors.PrimarySoft),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.Person, null, tint = ParkColors.Primary)
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Thẻ #${target.id} — ${target.fullName ?: "(Chưa có tên)"}", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ParkColors.TextPrimary)
-                                Text("SĐT: ${target.phoneNumber ?: "-"}", fontSize = 12.sp, color = ParkColors.TextSecondary)
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(ParkColors.SuccessBg)
-                                .border(1.dp, ParkColors.SuccessBorder, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(formatVnAmount(target.balance.toString()), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ParkColors.Success)
-                        }
-                    }
-
-                    Divider(color = ParkColors.Border)
-
-                    Text("Lịch sử hoạt động", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
-
-                    Box(modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp)) {
-                        when {
-                            isHistoryLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = ParkColors.Primary)
-                            historyLogs.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                                Text("Thẻ chưa có lịch sử giao dịch/hoạt động.", color = ParkColors.TextSecondary, fontSize = 13.sp)
-                            }
-                            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(historyLogs) { log ->
-                                    val (badgeText, badgeBg, badgeFg) = formatActionBadge(log.actionType)
-                                    val (shortTitle, codeMeta) = parseLogTitleAndMeta(log.actionType, log.detail)
-                                    val timeStr = formatLogDateTime(log.createdAt)
-                                    val metaLine = listOfNotNull(codeMeta, timeStr).joinToString(" • ")
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth()
-                                            .background(ParkColors.SurfaceMuted, RoundedCornerShape(10.dp))
-                                            .border(1.dp, ParkColors.Border, RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(badgeBg)
-                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(badgeText, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeFg, maxLines = 1, softWrap = false)
-                                                }
-                                                Text(shortTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ParkColors.TextPrimary, maxLines = 1)
-                                            }
-                                            Text(metaLine, fontSize = 11.sp, color = ParkColors.TextSecondary, maxLines = 1)
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            val isTopup = log.actionType == "TOPUP"
-                                            Text(
-                                                if (log.amount > 0) "${if (isTopup) "+" else "-"}${formatVnAmount(log.amount.toString())}" else "0 đ",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 13.sp,
-                                                color = if (isTopup) ParkColors.Success else ParkColors.TextPrimary,
-                                                maxLines = 1, softWrap = false
-                                            )
-                                            Text("Sau GD: ${formatVnAmount(log.balanceAfter.toString())}", fontSize = 11.sp, color = ParkColors.TextSecondary, maxLines = 1, softWrap = false)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Button(
-                            onClick = { historyTargetCard = null },
-                            colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
-                        ) { Text("Đóng", fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
-                    }
-                }
-            }
-        }
+        CardHistoryDialog(
+            target = target,
+            avatar = historyAvatar,
+            logs = historyLogs,
+            isLoading = isHistoryLoading,
+            onDismiss = { historyTargetCard = null }
+        )
     }
-}
-
-private fun formatActionBadge(actionType: String): Triple<String, Color, Color> = when (actionType) {
-    "TOPUP" -> Triple("Nạp tiền", ParkColors.SuccessBg, ParkColors.Success)
-    "GAME_PLAY" -> Triple("Chơi game", Color(0xFFEDE9FE), Color(0xFF6D28D9))
-    "GATE_ENTRY" -> Triple("Vào cổng", ParkColors.PrimarySoft, ParkColors.PrimaryDark)
-    "GATE_EXIT" -> Triple("Ra cổng", Color(0xFFFEF3C7), Color(0xFFB45309))
-    "MONTHLY_PASS" -> Triple("Vé tháng", Color(0xFFFCE7F3), Color(0xFFBE185D))
-    else -> Triple(actionType, ParkColors.SurfaceMuted, ParkColors.TextSecondary)
-}
-
-private fun parseLogTitleAndMeta(actionType: String, detail: String): Pair<String, String?> {
-    if (actionType == "TOPUP" && detail.contains("ZaloPay", ignoreCase = true)) {
-        val zpMatch = Regex("""ZP:\s*([A-Za-z0-9_]+)""").find(detail)?.groupValues?.getOrNull(1)
-        val meta = zpMatch?.let { "Mã ZP: $it" }
-        return Pair("Nạp tiền qua ZaloPay", meta)
-    }
-    return Pair(detail, null)
-}
-
-private fun formatLogDateTime(raw: String): String {
-    return runCatching {
-        val dt = LocalDateTime.parse(raw.take(19))
-        dt.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"))
-    }.getOrElse { raw.take(16).replace('T', ' ') }
 }

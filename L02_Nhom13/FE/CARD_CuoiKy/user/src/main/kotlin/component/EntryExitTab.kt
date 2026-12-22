@@ -337,106 +337,23 @@ fun EntryExitTab(repository: CardRepository) {
     }
 
     if (showGamesScreen && isInside) {
-        // MÀN HÌNH RIÊNG CHỈ CÓ TRÒ CHƠI (sau khi đã vào được cổng)
-        Column(modifier = Modifier.fillMaxWidth().height(460.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("Khu Trò chơi Công viên", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
-                    Text("Chọn trò chơi để quẹt thẻ thanh toán lượt chơi (${games.size} trò chơi)", fontSize = 13.sp, color = ParkColors.TextSecondary)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { showGamesScreen = false; errorMessage = null; successMessage = null },
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Icon(Icons.Rounded.ArrowBack, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Quay lại Cổng", fontSize = 13.sp)
-                    }
-                    Button(
-                        onClick = handleExitRequest,
-                        enabled = !isLoading && !isCardBlocked,
-                        colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Warning, contentColor = Color.White),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text("Ra cổng", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
+        GamesGridView(
+            games = games,
+            isLoading = isLoading,
+            isCardBlocked = isCardBlocked,
+            errorMessage = errorMessage,
+            successMessage = successMessage,
+            onBackToGate = { showGamesScreen = false; errorMessage = null; successMessage = null },
+            onExitPark = handleExitRequest,
+            onPlayGame = { game ->
+                if (isSessionPinVerified) handlePlayGame(game, null)
+                else {
+                    gamePin = ""
+                    gamePinError = null
+                    gameToPlayConfirm = game
                 }
             }
-
-            ui.StatusBanner(errorMessage, isError = true)
-            ui.StatusBanner(successMessage)
-
-            if (games.isEmpty()) {
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("Hiện chưa có trò chơi nào đang hoạt động.", color = ParkColors.TextSecondary)
-                }
-            } else {
-                val rows = games.chunked(2)
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                ) {
-                    items(rows) { pair ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            pair.forEach { game ->
-                                Card(
-                                    modifier = Modifier.weight(1f).border(1.dp, ParkColors.Border, RoundedCornerShape(12.dp)),
-                                    shape = RoundedCornerShape(12.dp),
-                                    backgroundColor = ParkColors.Surface,
-                                    elevation = 0.dp
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier.size(40.dp).background(ParkColors.PrimarySoft, RoundedCornerShape(10.dp)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.Attractions, null, tint = ParkColors.Primary, modifier = Modifier.size(22.dp))
-                                            }
-                                            Column {
-                                                Text(game.name, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = ParkColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text("${formatVnAmount(game.pricePerTurn.toString())} / lượt", fontSize = 12.sp, color = ParkColors.TextSecondary)
-                                            }
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        Button(
-                                            onClick = {
-                                                if (isSessionPinVerified) handlePlayGame(game, null)
-                                                else {
-                                                    gamePin = ""
-                                                    gamePinError = null
-                                                    gameToPlayConfirm = game
-                                                }
-                                            },
-                                            enabled = !isLoading && !isCardBlocked,
-                                            colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
-                                            shape = RoundedCornerShape(8.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                        ) {
-                                            Text("Chơi ngay", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-                                    }
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
+        )
     } else {
         // MÀN HÌNH VÀO/RA CỔNG NHƯ CŨ
         Column(
@@ -551,60 +468,32 @@ fun EntryExitTab(repository: CardRepository) {
     }
 
     if (showPinDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isLoading) showPinDialog = false },
-            title = { Text("Xác nhận mã PIN", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Nhập PIN để thanh toán ${formatVnAmount((pendingFee ?: 0L).toString())}:", fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) pin = it },
-                        label = { Text("Mã PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (pinError != null) Text(pinError!!, color = ParkColors.Error, fontSize = 12.sp)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = handlePaymentWithPin,
-                    enabled = !isLoading && pin.length >= 4,
-                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White)
-                ) { Text(if (isLoading) "Đang xử lý..." else "Xác nhận") }
-            },
-            dismissButton = { TextButton(onClick = { if (!isLoading) showPinDialog = false }) { Text("Hủy") } }
+        PinConfirmDialog(
+            title = "Xác nhận mã PIN",
+            description = "Nhập PIN để thanh toán ${formatVnAmount((pendingFee ?: 0L).toString())}:",
+            pin = pin,
+            onPinChange = { pin = it },
+            errorText = pinError,
+            confirmLabel = "Xác nhận",
+            confirmColor = ParkColors.Primary,
+            isLoading = isLoading,
+            onConfirm = handlePaymentWithPin,
+            onDismiss = { showPinDialog = false }
         )
     }
 
     gameToPlayConfirm?.let { g ->
-        AlertDialog(
-            onDismissRequest = { if (!isLoading) gameToPlayConfirm = null },
-            title = { Text("Quẹt thẻ chơi: ${g.name}", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Giá vé: ${formatVnAmount(g.pricePerTurn.toString())}. Nhập mã PIN để xác thực thẻ:", fontSize = 13.sp)
-                    OutlinedTextField(
-                        value = gamePin,
-                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) gamePin = it },
-                        label = { Text("Mã PIN") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (gamePinError != null) Text(gamePinError!!, color = ParkColors.Error, fontSize = 12.sp)
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { handlePlayGame(g, gamePin) },
-                    enabled = !isLoading && gamePin.length >= 4,
-                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Success, contentColor = Color.White)
-                ) { Text(if (isLoading) "Đang xử lý..." else "Thanh toán & Chơi") }
-            },
-            dismissButton = { TextButton(onClick = { if (!isLoading) gameToPlayConfirm = null }) { Text("Hủy") } }
+        PinConfirmDialog(
+            title = "Quẹt thẻ chơi: ${g.name}",
+            description = "Giá vé: ${formatVnAmount(g.pricePerTurn.toString())}. Nhập mã PIN để xác thực thẻ:",
+            pin = gamePin,
+            onPinChange = { gamePin = it },
+            errorText = gamePinError,
+            confirmLabel = "Thanh toán & Chơi",
+            confirmColor = ParkColors.Success,
+            isLoading = isLoading,
+            onConfirm = { handlePlayGame(g, gamePin) },
+            onDismiss = { gameToPlayConfirm = null }
         )
     }
 }

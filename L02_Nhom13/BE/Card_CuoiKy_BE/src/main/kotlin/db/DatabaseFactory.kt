@@ -1,4 +1,6 @@
-package com.example
+package com.example.db
+
+import com.example.model.*
 
 import org.jetbrains.exposed.sql.Database
 import org.jetbrains.exposed.sql.transactions.transaction

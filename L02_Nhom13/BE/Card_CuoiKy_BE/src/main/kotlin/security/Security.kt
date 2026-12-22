@@ -1,4 +1,7 @@
-package com.example
+package com.example.security
+
+import com.example.db.*
+import com.example.model.*
 
 import com.fasterxml.jackson.databind.*
 import io.ktor.http.*

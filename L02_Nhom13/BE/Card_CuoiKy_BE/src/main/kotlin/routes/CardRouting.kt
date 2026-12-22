@@ -1,4 +1,8 @@
-package com.example
+package com.example.routes
+
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
 
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -66,10 +70,7 @@ data class TopupCardResponse(
     val balance: Long
 )
 
-private fun ApplicationCall.isAdminRole(): Boolean {
-    val principal = principal<JWTPrincipal>() ?: return false
-    return principal.payload.getClaim("role").asString() == "admin"
-}
+private fun ApplicationCall.isAdminRole(): Boolean = hasAdminJwt()
 
 fun Route.cardRoutes() {
     authenticate("auth-jwt") {
@@ -218,24 +219,22 @@ fun Route.cardRoutes() {
             if (req.amount <= 0L) {
                 return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Amount must be > 0"))
             }
-            val card = CardDAO.findById(id)
-                ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
-            if (card.publicKey.isNullOrBlank() || req.message.isNullOrBlank() || req.signature.isNullOrBlank()) {
-                println("[RSA] TOPUP REJECTED: missing card RSA signature for card #$id")
-                return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu chữ ký RSA của thẻ khi nạp tiền"))
+            val verified = SignatureUtil.verifySignedCardAction(
+                cardId = id,
+                expectedAction = "topup",
+                msgB64 = req.message,
+                sigB64 = req.signature,
+                requireActive = false,
+                minParts = 4,
+                context = "TOPUP"
+            )
+            if (verified is CardVerifyResult.Fail) {
+                return@post call.respond(verified.status, mapOf("error" to verified.error))
             }
-            val msgBytes = runCatching { Base64.getDecoder().decode(req.message) }.getOrNull()
-            val sigBytes = runCatching { Base64.getDecoder().decode(req.signature) }.getOrNull()
-            if (msgBytes == null || sigBytes == null || !SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-                println("[RSA] TOPUP REJECTED: invalid card RSA signature for card #$id")
-                return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Chữ ký RSA của thẻ không hợp lệ"))
-            }
-            val parts = String(msgBytes, Charsets.UTF_8).split(":")
-            if (parts.size < 4 || parts[0] != "topup" || parts[1] != id.toString() ||
-                parts[2].toLongOrNull() != req.amount || !SignatureUtil.isTimestampFresh(parts[3])
-            ) {
-                println("[RSA] TOPUP REJECTED: message mismatch or expired for card #$id")
-                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Dữ liệu ký nạp tiền không hợp lệ hoặc đã hết hạn"))
+            val parts = (verified as CardVerifyResult.Ok).parts
+            if (parts[2].toLongOrNull() != req.amount) {
+                println("[RSA] TOPUP REJECTED: amount mismatch for card #$id")
+                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Số tiền ký không khớp"))
             }
             println("[RSA] TOPUP Card #$id verified OK (${req.amount} VND)")
 
@@ -246,14 +245,7 @@ fun Route.cardRoutes() {
                 CardTable.update({ CardTable.id eq id }) {
                     it[balance] = updatedBalance
                 }
-                CardLogsTable.insert {
-                    it[cardId] = id
-                    it[actionType] = "TOPUP"
-                    it[detail] = "Nạp tiền tại quầy"
-                    it[amount] = req.amount
-                    it[balanceAfter] = updatedBalance
-                    it[createdAt] = LocalDateTime.now()
-                }
+                insertCardLog(id, "TOPUP", "Nạp tiền tại quầy", req.amount, updatedBalance)
                 updatedBalance
             }
 
@@ -271,23 +263,18 @@ fun Route.cardRoutes() {
             val req = call.receive<SignSensitiveOperationRequest>()
             if (req.operation == "update_money") {
                 val cardId = req.cardId
-                val card = cardId?.let { CardDAO.findById(it) }
-                if (card == null || card.publicKey.isNullOrBlank() ||
-                    req.cardMessage.isNullOrBlank() || req.cardSignature.isNullOrBlank()
-                ) {
-                    println("[RSA] SIGN-SENSITIVE update_money REJECTED: missing card RSA signature")
-                    return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu chữ ký RSA của thẻ đang cắm"))
-                }
-                val msgBytes = runCatching { Base64.getDecoder().decode(req.cardMessage) }.getOrNull()
-                val sigBytes = runCatching { Base64.getDecoder().decode(req.cardSignature) }.getOrNull()
-                if (msgBytes == null || sigBytes == null || !SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-                    println("[RSA] SIGN-SENSITIVE update_money REJECTED: invalid signature for card #$cardId")
-                    return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Chữ ký RSA của thẻ không hợp lệ"))
-                }
-                val parts = String(msgBytes, Charsets.UTF_8).split(":")
-                if (parts.size < 4 || parts[0] != "topup" || parts[1] != cardId.toString() || !SignatureUtil.isTimestampFresh(parts[3])) {
-                    println("[RSA] SIGN-SENSITIVE update_money REJECTED: message mismatch/expired for card #$cardId")
-                    return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Dữ liệu ký nạp tiền không hợp lệ hoặc đã hết hạn"))
+                    ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
+                val verified = SignatureUtil.verifySignedCardAction(
+                    cardId = cardId,
+                    expectedAction = "topup",
+                    msgB64 = req.cardMessage,
+                    sigB64 = req.cardSignature,
+                    requireActive = false,
+                    minParts = 4,
+                    context = "SIGN-SENSITIVE update_money"
+                )
+                if (verified is CardVerifyResult.Fail) {
+                    return@post call.respond(verified.status, mapOf("error" to verified.error))
                 }
                 println("[RSA] SIGN-SENSITIVE update_money VERIFIED for card #$cardId")
             }

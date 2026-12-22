@@ -1,4 +1,7 @@
-package com.example
+package com.example.security
+
+import com.example.db.*
+import com.example.model.*
 
 import java.security.*
 import java.io.File

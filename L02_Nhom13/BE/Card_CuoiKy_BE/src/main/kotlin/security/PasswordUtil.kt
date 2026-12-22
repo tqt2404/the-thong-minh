@@ -1,4 +1,7 @@
-package com.example
+package com.example.security
+
+import com.example.db.*
+import com.example.model.*
 
 import org.mindrot.jbcrypt.BCrypt
 
