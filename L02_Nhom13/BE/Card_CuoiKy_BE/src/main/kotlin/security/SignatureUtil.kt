@@ -1,13 +1,67 @@
-package com.example
+package com.example.security
 
+import com.example.db.*
+import com.example.model.*
+
+import io.ktor.http.HttpStatusCode
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.RSAPublicKeySpec
+import java.util.Base64
 import kotlin.math.abs
 
+sealed class CardVerifyResult {
+    data class Ok(val card: CardModel, val parts: List<String>) : CardVerifyResult()
+    data class Fail(val status: HttpStatusCode, val error: String) : CardVerifyResult()
+}
+
 object SignatureUtil {
+
+    /**
+     * Gom toàn bộ kiểm tra bảo mật chung:
+     * 1. Tìm thẻ & kiểm tra trạng thái ACTIVE / publicKey.
+     * 2. Giải mã Base64 và verify chữ ký RSA của thẻ.
+     * 3. Kiểm tra action prefix, cardId khớp và timestamp còn hạn (chống replay).
+     */
+    fun verifySignedCardAction(
+        cardId: Int,
+        expectedAction: String,
+        msgB64: String?,
+        sigB64: String?,
+        requireActive: Boolean = true,
+        minParts: Int = 3,
+        context: String = expectedAction.uppercase()
+    ): CardVerifyResult {
+        val card = CardDAO.findById(cardId)
+            ?: return CardVerifyResult.Fail(HttpStatusCode.NotFound, "Không tìm thấy thẻ")
+        if (requireActive && card.status != "ACTIVE") {
+            return CardVerifyResult.Fail(HttpStatusCode.Forbidden, card.lockReason ?: "Thẻ đang bị khóa")
+        }
+        if (card.publicKey.isNullOrBlank()) {
+            return CardVerifyResult.Fail(HttpStatusCode.BadRequest, "Thẻ chưa được khởi tạo")
+        }
+        if (msgB64.isNullOrBlank() || sigB64.isNullOrBlank()) {
+            println("[RSA] $context REJECTED: missing signature for card #$cardId")
+            return CardVerifyResult.Fail(HttpStatusCode.Unauthorized, "Thiếu chữ ký RSA của thẻ")
+        }
+        val msgBytes = runCatching { Base64.getDecoder().decode(msgB64) }.getOrNull()
+        val sigBytes = runCatching { Base64.getDecoder().decode(sigB64) }.getOrNull()
+        if (msgBytes == null || sigBytes == null || !verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
+            println("[RSA] $context REJECTED: invalid signature for card #$cardId")
+            return CardVerifyResult.Fail(HttpStatusCode.Unauthorized, "Chữ ký RSA của thẻ không hợp lệ")
+        }
+        val parts = String(msgBytes, Charsets.UTF_8).split(":")
+        val tsIndex = minParts - 1
+        if (parts.size < minParts || parts[0] != expectedAction || parts[1] != cardId.toString() ||
+            !isTimestampFresh(parts[tsIndex])
+        ) {
+            println("[RSA] $context REJECTED: message mismatch/expired for card #$cardId")
+            return CardVerifyResult.Fail(HttpStatusCode.BadRequest, "Dữ liệu ký không hợp lệ hoặc đã hết hạn")
+        }
+        return CardVerifyResult.Ok(card, parts)
+    }
 
     /**
      * Xác thực chữ ký RSA (PKCS#1 v1.5 SHA-1) từ thẻ thông minh.

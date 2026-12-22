@@ -1,4 +1,8 @@
-package com.example
+package com.example.routes
+
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
 
 import io.ktor.http.*
 import io.ktor.server.application.*

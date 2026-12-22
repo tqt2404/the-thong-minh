@@ -1,4 +1,4 @@
-package com.example
+package com.example.model
 
 data class Admin(
     val id: String,

@@ -1,5 +1,10 @@
 package com.example
 
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
+import com.example.routes.*
+
 import io.ktor.server.application.*
 import org.jetbrains.exposed.sql.SchemaUtils
 import org.jetbrains.exposed.sql.insert

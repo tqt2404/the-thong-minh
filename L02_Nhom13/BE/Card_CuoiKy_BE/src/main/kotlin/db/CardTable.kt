@@ -1,4 +1,6 @@
-package com.example
+package com.example.db
+
+import com.example.model.*
 
 import org.jetbrains.exposed.dao.id.IntIdTable
 

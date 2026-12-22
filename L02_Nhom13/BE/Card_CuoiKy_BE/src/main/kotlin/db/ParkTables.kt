@@ -1,9 +1,16 @@
-package com.example
+package com.example.db
 
+import com.example.model.*
+
+import io.ktor.server.application.*
+import io.ktor.server.auth.*
+import io.ktor.server.auth.jwt.*
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.dao.id.IntIdTable
 import org.jetbrains.exposed.sql.Table
+import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.javatime.datetime
+import java.time.LocalDateTime
 
 object GamesTable : IntIdTable("games") {
     val name = varchar("name", 100)
@@ -49,3 +56,26 @@ data class CardLogDTO(
     val balanceAfter: Long,
     val createdAt: String
 )
+
+fun insertCardLog(
+    cardId: Int,
+    actionType: String,
+    detail: String,
+    amount: Long,
+    balanceAfter: Long
+) {
+    CardLogsTable.insert {
+        it[CardLogsTable.cardId] = cardId
+        it[CardLogsTable.actionType] = actionType
+        it[CardLogsTable.detail] = detail
+        it[CardLogsTable.amount] = amount
+        it[CardLogsTable.balanceAfter] = balanceAfter
+        it[CardLogsTable.createdAt] = LocalDateTime.now()
+    }
+}
+
+fun ApplicationCall.hasAdminJwt(): Boolean =
+    principal<JWTPrincipal>()?.payload?.getClaim("role")?.asString() == "admin"
+
+fun ApplicationCall.intIdParam(name: String = "id"): Int? =
+    parameters[name]?.toIntOrNull()

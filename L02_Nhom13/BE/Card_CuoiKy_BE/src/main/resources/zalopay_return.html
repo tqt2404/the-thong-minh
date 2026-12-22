@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Thanh toán ZaloPay — Thẻ Công Viên</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    .card { background: #fff; border-radius: 16px; padding: 36px 32px; max-width: 440px; width: 92%; box-shadow: 0 10px 30px rgba(15,23,42,0.08); text-align: center; }
+    .icon { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; font-size: 30px; }
+    .pending { background: #dbeafe; color: #2563eb; }
+    .ok { background: #dcfce7; color: #16a34a; }
+    .fail { background: #fee2e2; color: #dc2626; }
+    h2 { margin: 0 0 8px; color: #0f172a; font-size: 20px; }
+    p { margin: 0; color: #475569; font-size: 14px; line-height: 1.5; }
+    .order { margin-top: 16px; padding: 8px 12px; background: #f8fafc; border-radius: 8px; font-family: monospace; font-size: 12px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="icon" class="icon {{ICON_CLASS}}">{{ICON_TEXT}}</div>
+    <h2 id="title">{{TITLE}}</h2>
+    <p id="desc">{{DESC}}</p>
+    <div class="order">Mã đơn: {{ORDER_ID}}</div>
+  </div>
+  <script>
+    const orderId = "{{ORDER_ID}}";
+    async function poll() {
+      try {
+        const res = await fetch('/payment/zalopay/status/' + encodeURIComponent(orderId));
+        if (!res.ok) return;
+        const data = await res.json();
+        const icon = document.getElementById('icon');
+        const title = document.getElementById('title');
+        const desc = document.getElementById('desc');
+        if (data.status === 'COMPLETED') {
+          icon.className = 'icon ok'; icon.textContent = '✓';
+          title.textContent = 'Đã nạp tiền vào thẻ thành công!';
+          desc.textContent = 'Bạn có thể đóng tab này.';
+          clearInterval(timer);
+        } else if (data.status === 'PAID') {
+          icon.className = 'icon pending'; icon.textContent = '⏳';
+          title.textContent = 'Thanh toán ZaloPay thành công!';
+          desc.textContent = 'Đang tự động ghi tiền vào thẻ...';
+        } else if (data.status === 'FAILED') {
+          icon.className = 'icon fail'; icon.textContent = '✕';
+          title.textContent = 'Thanh toán thất bại';
+          desc.textContent = 'Vui lòng thử lại trên ứng dụng.';
+          clearInterval(timer);
+        }
+      } catch (_) {}
+    }
+    const timer = setInterval(poll, 1500);
+    poll();
+  </script>
+</body>
+</html>

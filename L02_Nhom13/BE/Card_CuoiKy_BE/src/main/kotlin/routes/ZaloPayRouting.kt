@@ -1,4 +1,8 @@
-package com.example
+package com.example.routes
+
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
 
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
@@ -165,27 +169,20 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
             return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Số tiền nạp tối thiểu 1.000 đ"))
         }
 
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, ZaloPayCreateResponse(false, message = "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, ZaloPayCreateResponse(false, message = card.lockReason ?: "Thẻ đang bị khóa"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = "zalopay_create",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = 4,
+            context = "ZALOPAY CREATE"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, ZaloPayCreateResponse(false, message = verified.error))
         }
-        if (card.publicKey.isNullOrBlank()) {
-            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Thẻ chưa được khởi tạo"))
-        }
-
-        val msgBytes = runCatching { Base64.getDecoder().decode(req.message) }.getOrNull()
-        val sigBytes = runCatching { Base64.getDecoder().decode(req.signature) }.getOrNull()
-        if (msgBytes == null || sigBytes == null || !SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            println("[RSA] ZALOPAY CREATE REJECTED: invalid card signature for card #${req.cardId}")
-            return@post call.respond(HttpStatusCode.Unauthorized, ZaloPayCreateResponse(false, message = "Chữ ký RSA của thẻ không hợp lệ"))
-        }
-        val parts = String(msgBytes, Charsets.UTF_8).split(":")
-        if (parts.size < 4 || parts[0] != "zalopay_create" || parts[1] != req.cardId.toString() ||
-            parts[2].toLongOrNull() != req.amount || !SignatureUtil.isTimestampFresh(parts[3])
-        ) {
-            println("[RSA] ZALOPAY CREATE REJECTED: message mismatch/expired for card #${req.cardId}")
-            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Dữ liệu ký không hợp lệ hoặc đã hết hạn"))
+        val parts = (verified as CardVerifyResult.Ok).parts
+        if (parts[2].toLongOrNull() != req.amount) {
+            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Số tiền ký không khớp"))
         }
         println("[RSA] ZALOPAY CREATE Card #${req.cardId} verified OK (${req.amount} VND)")
 
@@ -262,65 +259,20 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
         }
         val statusRes = queryZaloPayAndSyncStatus(cfg, orderId)
         val initialStatus = statusRes?.status ?: "NOT_FOUND"
-        val html = """
-            <!DOCTYPE html>
-            <html lang="vi">
-            <head>
-              <meta charset="UTF-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>Thanh toán ZaloPay — Thẻ Công Viên</title>
-              <style>
-                body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
-                .card { background: #fff; border-radius: 16px; padding: 36px 32px; max-width: 440px; width: 92%; box-shadow: 0 10px 30px rgba(15,23,42,0.08); text-align: center; }
-                .icon { width: 64px; height: 64px; border-radius: 50%; margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; font-size: 30px; }
-                .pending { background: #dbeafe; color: #2563eb; }
-                .ok { background: #dcfce7; color: #16a34a; }
-                .fail { background: #fee2e2; color: #dc2626; }
-                h2 { margin: 0 0 8px; color: #0f172a; font-size: 20px; }
-                p { margin: 0; color: #475569; font-size: 14px; line-height: 1.5; }
-                .order { margin-top: 16px; padding: 8px 12px; background: #f8fafc; border-radius: 8px; font-family: monospace; font-size: 12px; color: #64748b; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <div id="icon" class="icon ${if (initialStatus == "COMPLETED") "ok" else if (initialStatus == "NOT_FOUND" || initialStatus == "FAILED") "fail" else "pending"}">${if (initialStatus == "COMPLETED") "✓" else if (initialStatus == "NOT_FOUND" || initialStatus == "FAILED") "✕" else "⏳"}</div>
-                <h2 id="title">${if (initialStatus == "COMPLETED") "Đã nạp tiền vào thẻ thành công!" else if (initialStatus == "PAID") "Thanh toán ZaloPay thành công!" else if (initialStatus == "PENDING") "Đang xác nhận thanh toán ZaloPay..." else "Không tìm thấy hoặc đơn lỗi"}</h2>
-                <p id="desc">${if (initialStatus == "COMPLETED") "Bạn có thể đóng tab này." else if (initialStatus == "PAID") "Đang tự động ghi tiền vào thẻ..." else if (initialStatus == "PENDING") "Vui lòng giữ tab này mở trong giây lát." else "Mã đơn: $orderId"}</p>
-                <div class="order">Mã đơn: $orderId</div>
-              </div>
-              <script>
-                const orderId = "$orderId";
-                async function poll() {
-                  try {
-                    const res = await fetch('/payment/zalopay/status/' + encodeURIComponent(orderId));
-                    if (!res.ok) return;
-                    const data = await res.json();
-                    const icon = document.getElementById('icon');
-                    const title = document.getElementById('title');
-                    const desc = document.getElementById('desc');
-                    if (data.status === 'COMPLETED') {
-                      icon.className = 'icon ok'; icon.textContent = '✓';
-                      title.textContent = 'Đã nạp tiền vào thẻ thành công!';
-                      desc.textContent = 'Bạn có thể đóng tab này.';
-                      clearInterval(timer);
-                    } else if (data.status === 'PAID') {
-                      icon.className = 'icon pending'; icon.textContent = '⏳';
-                      title.textContent = 'Thanh toán ZaloPay thành công!';
-                      desc.textContent = 'Đang tự động ghi tiền vào thẻ...';
-                    } else if (data.status === 'FAILED') {
-                      icon.className = 'icon fail'; icon.textContent = '✕';
-                      title.textContent = 'Thanh toán thất bại';
-                      desc.textContent = 'Vui lòng thử lại trên ứng dụng.';
-                      clearInterval(timer);
-                    }
-                  } catch (_) {}
-                }
-                const timer = setInterval(poll, 1500);
-                poll();
-              </script>
-            </body>
-            </html>
-        """.trimIndent()
+        val (iconClass, iconText, title, desc) = when (initialStatus) {
+            "COMPLETED" -> listOf("ok", "✓", "Đã nạp tiền vào thẻ thành công!", "Bạn có thể đóng tab này.")
+            "PAID" -> listOf("pending", "⏳", "Thanh toán ZaloPay thành công!", "Đang tự động ghi tiền vào thẻ...")
+            "PENDING" -> listOf("pending", "⏳", "Đang xác nhận thanh toán ZaloPay...", "Vui lòng giữ tab này mở trong giây lát.")
+            else -> listOf("fail", "✕", "Không tìm thấy hoặc đơn lỗi", "Mã đơn: $orderId")
+        }
+        val template = object {}.javaClass.getResource("/zalopay_return.html")?.readText()
+            ?: error("Missing zalopay_return.html resource")
+        val html = template
+            .replace("{{ICON_CLASS}}", iconClass)
+            .replace("{{ICON_TEXT}}", iconText)
+            .replace("{{TITLE}}", title)
+            .replace("{{DESC}}", desc)
+            .replace("{{ORDER_ID}}", orderId)
         call.respondText(html, ContentType.Text.Html)
     }
 
@@ -336,27 +288,20 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
 
     post("/payment/zalopay/confirm") {
         val req = call.receive<ZaloPayConfirmRequest>()
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, ZaloPayConfirmResponse(false, error = "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, ZaloPayConfirmResponse(false, error = card.lockReason ?: "Thẻ đang bị khóa"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = "zalopay_confirm",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = 4,
+            context = "ZALOPAY CONFIRM"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, ZaloPayConfirmResponse(false, error = verified.error))
         }
-        if (card.publicKey.isNullOrBlank()) {
-            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayConfirmResponse(false, error = "Thẻ chưa được khởi tạo"))
-        }
-
-        val msgBytes = runCatching { Base64.getDecoder().decode(req.message) }.getOrNull()
-        val sigBytes = runCatching { Base64.getDecoder().decode(req.signature) }.getOrNull()
-        if (msgBytes == null || sigBytes == null || !SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            println("[RSA] ZALOPAY CONFIRM REJECTED: invalid card signature for card #${req.cardId}")
-            return@post call.respond(HttpStatusCode.Unauthorized, ZaloPayConfirmResponse(false, error = "Chữ ký RSA của thẻ không hợp lệ"))
-        }
-        val parts = String(msgBytes, Charsets.UTF_8).split(":")
-        if (parts.size < 4 || parts[0] != "zalopay_confirm" || parts[1] != req.cardId.toString() ||
-            parts[2] != req.orderId || !SignatureUtil.isTimestampFresh(parts[3])
-        ) {
-            println("[RSA] ZALOPAY CONFIRM REJECTED: message mismatch/expired for card #${req.cardId}")
-            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayConfirmResponse(false, error = "Dữ liệu ký xác nhận không hợp lệ hoặc đã hết hạn"))
+        val parts = (verified as CardVerifyResult.Ok).parts
+        if (parts[2] != req.orderId) {
+            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayConfirmResponse(false, error = "Mã đơn đã ký không khớp"))
         }
 
         val result = transaction {
@@ -385,14 +330,13 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
             CardTable.update({ CardTable.id eq req.cardId }) {
                 it[balance] = finalBalance
             }
-            CardLogsTable.insert {
-                it[cardId] = req.cardId
-                it[actionType] = "TOPUP"
-                it[detail] = "Nạp tiền qua ZaloPay (Mã ZP: $zpTransId)"
-                it[amount] = orderAmount
-                it[balanceAfter] = finalBalance
-                it[createdAt] = LocalDateTime.now()
-            }
+            insertCardLog(
+                cardId = req.cardId,
+                actionType = "TOPUP",
+                detail = "Nạp tiền qua ZaloPay (Mã ZP: $zpTransId)",
+                amount = orderAmount,
+                balanceAfter = finalBalance
+            )
 
             val formattedMoney = "%,d".format(req.newBalance).replace(",", ".")
             val dataJson = """{"newMoney":"$formattedMoney đ"}"""

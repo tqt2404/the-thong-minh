@@ -1,4 +1,8 @@
-package com.example
+package com.example.routes
+
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
 
 import io.ktor.http.*
 import io.ktor.server.application.*
@@ -82,10 +86,7 @@ data class PlayGameResponse(
     val balance: Long = 0L
 )
 
-private fun ApplicationCall.hasAdminRole(): Boolean {
-    val principal = principal<JWTPrincipal>() ?: return false
-    return principal.payload.getClaim("role").asString() == "admin"
-}
+private fun ApplicationCall.hasAdminRole(): Boolean = hasAdminJwt()
 
 private fun ResultRow.toGameDTO() = GameDTO(
     id = this[GamesTable.id].value,
@@ -94,18 +95,7 @@ private fun ResultRow.toGameDTO() = GameDTO(
     status = this[GamesTable.status]
 )
 
-/** Verify chữ ký RSA của thẻ; trả về các phần của message (tách bởi ':') nếu hợp lệ, null nếu sai/thiếu. */
-private fun verifyCardMessage(card: CardModel, msgB64: String?, sigB64: String?): List<String>? {
-    if (card.publicKey == null || msgB64 == null || sigB64 == null) return null
-    return try {
-        val m = Base64.getDecoder().decode(msgB64)
-        val s = Base64.getDecoder().decode(sigB64)
-        if (!SignatureUtil.verifyCardSignature(card.publicKey, m, s)) null
-        else String(m, Charsets.UTF_8).split(":")
-    } catch (e: Exception) {
-        null
-    }
-}
+/** Helper validate game request. */
 
 private fun validateGameRequest(req: GameUpsertRequest): String? = when {
     req.name.isBlank() -> "Tên trò chơi không được để trống"
@@ -210,21 +200,20 @@ fun Route.parkRoutes() {
         val id = call.parameters["id"]?.toIntOrNull()
             ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
         val req = call.receive<PinChangedRequest>()
-        val card = CardDAO.findById(id)
-            ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
-        if (card.publicKey == null) {
-            return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Card not initialized"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = id,
+            expectedAction = "update_pin",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            requireActive = false,
+            minParts = 4,
+            context = "PIN_CHANGED"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, mapOf("error" to verified.error))
         }
-
-        val msgBytes = Base64.getDecoder().decode(req.message)
-        val sigBytes = Base64.getDecoder().decode(req.signature)
-        if (!SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Invalid signature"))
-        }
-        val parts = String(msgBytes, Charsets.UTF_8).split(":")
-        if (parts.size < 4 || parts[0] != "update_pin" || parts[1] != id.toString() || parts[2] != req.newPin ||
-            !SignatureUtil.isTimestampFresh(parts[3])
-        ) {
+        val parts = (verified as CardVerifyResult.Ok).parts
+        if (parts[2] != req.newPin) {
             return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Message mismatch"))
         }
 
@@ -234,31 +223,27 @@ fun Route.parkRoutes() {
 
     post("/gate/entry") {
         val req = call.receive<GateActionRequest>()
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, GateActionResponse(false, "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, GateActionResponse(false, card.lockReason ?: "Thẻ đang bị khóa"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = if (req.isMonthlyPass) "gate_in" else "pay",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = if (req.isMonthlyPass) 3 else 4,
+            context = "GATE_ENTRY"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, GateActionResponse(false, verified.error))
         }
-
-        // BẮT BUỘC xác thực RSA của thẻ cho MỌI lượt vào cổng (vé tháng lẫn vé lượt)
-        val parts = verifyCardMessage(card, req.message, req.signature)
-            ?: return@post call.respond(HttpStatusCode.Unauthorized, GateActionResponse(false, "Thiếu hoặc sai chữ ký RSA của thẻ"))
+        val ok = verified as CardVerifyResult.Ok
+        val card = ok.card
+        val parts = ok.parts
         if (req.isMonthlyPass) {
-            // message: gate_in:<cardId>:<timestamp>
-            if (parts.size < 3 || parts[0] != "gate_in" || parts[1] != req.cardId.toString() || !SignatureUtil.isTimestampFresh(parts[2])) {
-                return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký vào cổng không hợp lệ hoặc đã hết hạn"))
-            }
             val exp = card.expiredDate?.take(10)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
             if (exp == null || java.time.LocalDate.now().isAfter(exp)) {
                 return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Vé tháng không còn hạn"))
             }
-        } else {
-            // message: pay:<cardId>:<fee>:<timestamp>
-            if (req.feeCharged <= 0L || parts.size < 4 || parts[0] != "pay" || parts[1] != req.cardId.toString() ||
-                parts[2].toLongOrNull() != req.feeCharged || !SignatureUtil.isTimestampFresh(parts[3])
-            ) {
-                return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký vé cổng không hợp lệ hoặc đã hết hạn"))
-            }
+        } else if (req.feeCharged <= 0L || parts[2].toLongOrNull() != req.feeCharged) {
+            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký vé cổng không hợp lệ"))
         }
 
         val outcome = transaction {
@@ -275,14 +260,13 @@ fun Route.parkRoutes() {
                 it[balance] = newBalance
             }
 
-            CardLogsTable.insert {
-                it[cardId] = req.cardId
-                it[actionType] = "GATE_ENTRY"
-                it[detail] = if (req.isMonthlyPass) "Vào cổng (Vé tháng - Miễn phí)" else "Vào cổng (Vé lượt)"
-                it[amount] = fee
-                it[balanceAfter] = newBalance
-                it[createdAt] = LocalDateTime.now()
-            }
+            insertCardLog(
+                cardId = req.cardId,
+                actionType = "GATE_ENTRY",
+                detail = if (req.isMonthlyPass) "Vào cổng (Vé tháng - Miễn phí)" else "Vào cổng (Vé lượt)",
+                amount = fee,
+                balanceAfter = newBalance
+            )
 
             Pair(HttpStatusCode.OK, GateActionResponse(true, "Đã ghi nhận vào cổng", newBalance))
         }
@@ -291,17 +275,16 @@ fun Route.parkRoutes() {
 
     post("/gate/exit") {
         val req = call.receive<GateActionRequest>()
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, GateActionResponse(false, "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, GateActionResponse(false, card.lockReason ?: "Thẻ đang bị khóa"))
-        }
-
-        // message: gate_out:<cardId>:<timestamp>
-        val exitParts = verifyCardMessage(card, req.message, req.signature)
-            ?: return@post call.respond(HttpStatusCode.Unauthorized, GateActionResponse(false, "Thiếu hoặc sai chữ ký RSA của thẻ"))
-        if (exitParts.size < 3 || exitParts[0] != "gate_out" || exitParts[1] != req.cardId.toString() || !SignatureUtil.isTimestampFresh(exitParts[2])) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký ra cổng không hợp lệ hoặc đã hết hạn"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = "gate_out",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = 3,
+            context = "GATE_EXIT"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, GateActionResponse(false, verified.error))
         }
 
         val newBal = transaction {
@@ -310,14 +293,7 @@ fun Route.parkRoutes() {
             CardTable.update({ CardTable.id eq req.cardId }) {
                 it[isInside] = false
             }
-            CardLogsTable.insert {
-                it[cardId] = req.cardId
-                it[actionType] = "GATE_EXIT"
-                it[detail] = "Ra khỏi cổng công viên"
-                it[amount] = 0L
-                it[balanceAfter] = bal
-                it[createdAt] = LocalDateTime.now()
-            }
+            insertCardLog(req.cardId, "GATE_EXIT", "Ra khỏi cổng công viên", 0L, bal)
             bal
         }
         call.respond(GateActionResponse(true, "Đã ghi nhận ra cổng", newBal))
@@ -325,26 +301,20 @@ fun Route.parkRoutes() {
 
     post("/monthly-pass/buy") {
         val req = call.receive<BuyMonthlyPassRequest>()
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, GateActionResponse(false, "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, GateActionResponse(false, card.lockReason ?: "Thẻ đang bị khóa"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = "pay",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = 4,
+            context = "MONTHLY_PASS"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, GateActionResponse(false, verified.error))
         }
-        if (card.publicKey == null) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Card not initialized"))
-        }
-
-        val msgBytes = Base64.getDecoder().decode(req.message)
-        val sigBytes = Base64.getDecoder().decode(req.signature)
-        if (!SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            return@post call.respond(HttpStatusCode.Unauthorized, GateActionResponse(false, "Chữ ký RSA không hợp lệ"))
-        }
-        // message: pay:<cardId>:<amount>:<timestamp>
-        val buyParts = String(msgBytes, Charsets.UTF_8).split(":")
-        if (req.amount <= 0L || buyParts.size < 4 || buyParts[0] != "pay" || buyParts[1] != req.cardId.toString() ||
-            buyParts[2].toLongOrNull() != req.amount || !SignatureUtil.isTimestampFresh(buyParts[3])
-        ) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký mua vé tháng không hợp lệ hoặc đã hết hạn"))
+        val buyParts = (verified as CardVerifyResult.Ok).parts
+        if (req.amount <= 0L || buyParts[2].toLongOrNull() != req.amount) {
+            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký mua vé tháng không hợp lệ"))
         }
         if (runCatching { java.time.LocalDate.parse(req.expiredDate.take(10)) }.isFailure) {
             return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Ngày hết hạn không hợp lệ"))
@@ -363,14 +333,13 @@ fun Route.parkRoutes() {
                 it[expiredDate] = req.expiredDate
             }
 
-            CardLogsTable.insert {
-                it[cardId] = req.cardId
-                it[actionType] = "MONTHLY_PASS"
-                it[detail] = "Mua vé tháng (${req.months} tháng, HSD ${req.expiredDate})"
-                it[amount] = req.amount
-                it[balanceAfter] = newBalance
-                it[createdAt] = LocalDateTime.now()
-            }
+            insertCardLog(
+                cardId = req.cardId,
+                actionType = "MONTHLY_PASS",
+                detail = "Mua vé tháng (${req.months} tháng, HSD ${req.expiredDate})",
+                amount = req.amount,
+                balanceAfter = newBalance
+            )
 
             Pair(HttpStatusCode.OK, GateActionResponse(true, "Mua vé tháng thành công", newBalance))
         }
@@ -382,26 +351,20 @@ fun Route.parkRoutes() {
             ?: return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Invalid game ID"))
         val req = call.receive<PlayGameRequest>()
 
-        val card = CardDAO.findById(req.cardId)
-            ?: return@post call.respond(HttpStatusCode.NotFound, PlayGameResponse(false, "Không tìm thấy thẻ"))
-        if (card.status != "ACTIVE") {
-            return@post call.respond(HttpStatusCode.Forbidden, PlayGameResponse(false, card.lockReason ?: "Thẻ đang bị khóa"))
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = req.cardId,
+            expectedAction = "play",
+            msgB64 = req.message,
+            sigB64 = req.signature,
+            minParts = 4,
+            context = "GAME_PLAY"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, PlayGameResponse(false, verified.error))
         }
-        if (card.publicKey == null) {
-            return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Card not initialized"))
-        }
-
-        val msgBytes = Base64.getDecoder().decode(req.message)
-        val sigBytes = Base64.getDecoder().decode(req.signature)
-        if (!SignatureUtil.verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            return@post call.respond(HttpStatusCode.Unauthorized, PlayGameResponse(false, "Chữ ký RSA không hợp lệ"))
-        }
-
-        val parts = String(msgBytes, Charsets.UTF_8).split(":")
-        if (parts.size < 4 || parts[0] != "play" || parts[1] != req.cardId.toString() || parts[2].toLongOrNull() != req.amount ||
-            !SignatureUtil.isTimestampFresh(parts[3])
-        ) {
-            return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Dữ liệu chữ ký không khớp hoặc đã hết hạn"))
+        val parts = (verified as CardVerifyResult.Ok).parts
+        if (parts[2].toLongOrNull() != req.amount) {
+            return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Dữ liệu chữ ký không khớp"))
         }
 
         val outcome = transaction {
@@ -426,14 +389,13 @@ fun Route.parkRoutes() {
                 it[balance] = newBalance
             }
 
-            CardLogsTable.insert {
-                it[cardId] = req.cardId
-                it[actionType] = "GAME_PLAY"
-                it[detail] = "Chơi: ${gameRow[GamesTable.name]}"
-                it[amount] = price
-                it[balanceAfter] = newBalance
-                it[createdAt] = LocalDateTime.now()
-            }
+            insertCardLog(
+                cardId = req.cardId,
+                actionType = "GAME_PLAY",
+                detail = "Chơi: ${gameRow[GamesTable.name]}",
+                amount = price,
+                balanceAfter = newBalance
+            )
 
             Pair(HttpStatusCode.OK, PlayGameResponse(true, "Chơi ${gameRow[GamesTable.name]} thành công!", newBalance))
         }

@@ -1,4 +1,8 @@
-package com.example
+package com.example.routes
+
+import com.example.db.*
+import com.example.model.*
+import com.example.security.*
 
 import io.ktor.server.application.*
 import io.ktor.server.routing.*
@@ -7,7 +11,7 @@ import io.ktor.server.response.*
 import io.ktor.server.auth.*
 import io.ktor.http.*
 import io.ktor.server.auth.jwt.*
-import com.example.PasswordUtil
+import com.example.security.PasswordUtil
 
 fun Application.configureRouting() {
     routing {
