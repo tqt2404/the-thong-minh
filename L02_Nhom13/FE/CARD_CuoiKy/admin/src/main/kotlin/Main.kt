@@ -9,6 +9,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Icon
 import androidx.compose.material.Text
@@ -109,6 +111,7 @@ private fun AdminWorkspaceShell(
     val scope = rememberCoroutineScope()
     var isConnecting by remember { mutableStateOf(false) }
     var connectError by remember { mutableStateOf<String?>(null) }
+    var showEmptyCardDialog by remember { mutableStateOf(false) }
 
     fun connectCardInline() {
         scope.launch {
@@ -119,15 +122,14 @@ private fun AdminWorkspaceShell(
                     CardManager.connectInline()
                 }
                 if (res.isEmpty) {
-                    navigator.navigateTo(Screen.CreateCard)
-                } else {
-                    if (res.dbId != null) {
-                        val status = cardRepository.getCardStatus(res.dbId).getOrNull()
-                        if (status != null && !status.fullName.isNullOrBlank()) {
-                            CardManager.connectedCardLabel = "Đang cắm: Thẻ #${res.dbId} — ${status.fullName}"
-                        }
+                    if (currentScreen != Screen.CreateCard) {
+                        showEmptyCardDialog = true
                     }
-                    navigator.navigateTo(Screen.ManageCard)
+                } else if (res.dbId != null) {
+                    val status = cardRepository.getCardStatus(res.dbId).getOrNull()
+                    if (status != null && !status.fullName.isNullOrBlank()) {
+                        CardManager.connectedCardLabel = "Đang cắm: Thẻ #${res.dbId} — ${status.fullName}"
+                    }
                 }
             } catch (e: Exception) {
                 connectError = e.message ?: "Không thể kết nối đầu đọc"
@@ -137,22 +139,19 @@ private fun AdminWorkspaceShell(
         }
     }
 
-    // Tự động giải phóng đầu đọc khi vào các màn quản trị không cần thẻ
     LaunchedEffect(currentScreen) {
         connectError = null
-        if (!isCardRequiredScreen && CardManager.activeCard != null) {
-            CardManager.pauseWatcher()
-            CardManager.disconnect()
-        }
     }
 
     Row(modifier = Modifier.fillMaxSize().background(ParkColors.Background)) {
         Column(
             modifier = Modifier.width(268.dp).fillMaxHeight().background(ParkColors.Surface)
-                .border(1.dp, ParkColors.Border).padding(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .border(1.dp, ParkColors.Border).padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ParkColors.Primary),
@@ -167,7 +166,7 @@ private fun AdminWorkspaceShell(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
                         .background(if (isCardConnected) ParkColors.SuccessBg else ParkColors.SurfaceMuted)
                         .border(1.dp, if (isCardConnected) ParkColors.SuccessBorder else ParkColors.Border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -194,7 +193,7 @@ private fun AdminWorkspaceShell(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
 
                 Text("QUẢN TRỊ HỆ THỐNG", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     SidebarNavItem("Danh sách thẻ", Icons.Rounded.CreditScore, currentScreen == Screen.CardList) { navigator.navigateTo(Screen.CardList) }
                     SidebarNavItem("Quản lý trò chơi", Icons.Rounded.Attractions, currentScreen == Screen.ManageGames) { navigator.navigateTo(Screen.ManageGames) }
                     SidebarNavItem("Thống kê", Icons.Rounded.BarChart, currentScreen == Screen.Stats) { navigator.navigateTo(Screen.Stats) }
@@ -203,7 +202,7 @@ private fun AdminWorkspaceShell(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
 
                 Text("QUẢN LÝ THẺ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
                     SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
                     SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.ManageCard) { navigator.navigateTo(Screen.ManageCard) }
@@ -213,6 +212,8 @@ private fun AdminWorkspaceShell(
                     SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.Dashboard) { navigator.navigateTo(Screen.Dashboard) }
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
 
             if (isCardConnected) {
                 SecondaryButton(
@@ -280,6 +281,44 @@ private fun AdminWorkspaceShell(
                 }
             }
         }
+    }
+
+    if (showEmptyCardDialog) {
+        androidx.compose.material.AlertDialog(
+            onDismissRequest = { showEmptyCardDialog = false },
+            title = {
+                Text("Phát hiện phôi thẻ trắng", fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+            },
+            text = {
+                Text(
+                    "Thẻ đang cắm chưa được khởi tạo dữ liệu. Bạn có muốn chuyển sang màn Cấp thẻ mới không?",
+                    fontSize = 14.sp,
+                    color = ParkColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                androidx.compose.material.Button(
+                    onClick = {
+                        showEmptyCardDialog = false
+                        navigator.navigateTo(Screen.CreateCard)
+                    },
+                    colors = androidx.compose.material.ButtonDefaults.buttonColors(
+                        backgroundColor = ParkColors.Primary,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("Cấp thẻ mới", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material.TextButton(onClick = { showEmptyCardDialog = false }) {
+                    Text("Để sau", color = ParkColors.TextSecondary)
+                }
+            },
+            backgroundColor = ParkColors.Surface,
+            shape = RoundedCornerShape(14.dp)
+        )
     }
 }
 
