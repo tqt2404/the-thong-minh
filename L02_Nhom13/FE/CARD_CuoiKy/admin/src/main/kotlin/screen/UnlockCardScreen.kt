@@ -2,9 +2,12 @@ package screen
 
 import Navigator
 import Screen
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -12,61 +15,60 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import data.model.SignSensitiveOperationRequest
+import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import utils.CardManager
+import ui.*
 import utils.AuthPrefs
-import data.repository.CardRepository
-import data.model.SignSensitiveOperationRequest
+import utils.CardManager
 import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
 fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
-    var isLoading by remember { mutableStateOf(false) }
+    var isChecking by remember { mutableStateOf(true) }
+    var isProcessing by remember { mutableStateOf(false) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var successText by remember { mutableStateOf<String?>(null) }
+    var showConfirmDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Check card data on mount (giống UpdateExpiredScreen)
     LaunchedEffect(Unit) {
-        isLoading = true
+        isChecking = true
         noInfoOnCard = null
         errorText = null
-        scope.launch {
-            try {
-                val card = CardManager.activeCard
-                if (card == null) {
-                    errorText = "Không kết nối được tới thẻ"
-                } else {
-                    val apdu = CommandAPDU(0x00, 0x05, 0x00, 0x00) // INS_GET_CCCD
-                    val resp = withContext(Dispatchers.IO) {
-                        card.basicChannel.transmit(apdu)
-                    }
-                    noInfoOnCard = resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }
+        try {
+            val card = CardManager.activeCard
+            if (card == null) {
+                errorText = "Không kết nối được tới thẻ"
+            } else {
+                val resp = withContext(Dispatchers.IO) {
+                    card.basicChannel.transmit(CommandAPDU(0x00, 0x05, 0x00, 0x00))
                 }
-            } catch (e: Exception) {
-                errorText = "Lỗi đọc thẻ: ${e.message}"
-            } finally {
-                isLoading = false
+                noInfoOnCard = resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }
             }
+        } catch (e: Exception) {
+            errorText = "Lỗi đọc thẻ: ${CardManager.formatCardError(e)}"
+        } finally {
+            isChecking = false
         }
     }
 
     val doUnlock: () -> Unit = {
         scope.launch {
-            isLoading = true
+            isProcessing = true
             errorText = null
             successText = null
             try {
                 val dbId = withContext(Dispatchers.IO) {
                     // 1. Mở masterKey bằng System Secret (không cần PIN cũ)
                     val secretOk = CardManager.verifySystemSecret()
-                    if (!secretOk) throw Exception("Không xác thực được System Secret trên thẻ")
+                    if (!secretOk) throw Exception("Không thể xác thực thẻ với hệ thống")
 
-                    // 2. Xin chữ ký reset_pin từ Backend -> INS 0x09 (đưa tries về 5)
+                    // 2. Xin chữ ký reset_pin từ Backend -> INS 0x09 (đưa bộ đếm về 3 lần thử)
                     val token = AuthPrefs.getToken()
                     val resetResp = repository.signSensitiveOperation(
                         token,
@@ -96,105 +98,104 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
                 // 4. Mở khóa & bật mustChangePin = true trên Backend
                 repository.unlockPin(dbId).getOrThrow()
 
-                successText = "✅ Mở khóa thẻ #$dbId thành công!\nPIN đã được đặt lại về mặc định 123456 (khách phải đổi khi đăng nhập)."
+                successText = "Mở khóa thẻ #$dbId thành công! PIN đã đặt lại về mặc định 123456 (khách phải đổi khi đăng nhập)."
             } catch (e: Exception) {
-                errorText = "❌ Lỗi mở khóa: ${e.message}"
-                e.printStackTrace()
+                errorText = "Lỗi mở khóa: ${CardManager.formatCardError(e)}"
             } finally {
-                isLoading = false
+                isProcessing = false
             }
         }
     }
 
+    if (showConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmDialog = false },
+            backgroundColor = ParkColors.Surface,
+            shape = RoundedCornerShape(14.dp),
+            title = { Text("Xác nhận mở khóa & cấp lại PIN", fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary) },
+            text = {
+                Text(
+                    "Thao tác này sẽ khôi phục 3 lần thử PIN và đặt lại mã PIN về mặc định 123456. Toàn bộ thông tin cá nhân, ảnh và số dư trên thẻ vẫn được giữ nguyên. Tiếp tục?",
+                    fontSize = 13.sp,
+                    color = ParkColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmDialog = false
+                        doUnlock()
+                    },
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Warning, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp)
+                ) { Text("Xác nhận mở khóa", fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmDialog = false }) {
+                    Text("Hủy", color = ParkColors.TextSecondary)
+                }
+            }
+        )
+    }
+
     FeatureScreenTemplate(
         title = "Mở khóa thẻ",
-        description = "Reset số lần nhập PIN khi thẻ bị khóa",
+        description = "Khôi phục thẻ bị khóa do nhập sai PIN quá 3 lần hoặc quên PIN",
         onBack = { navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = Color(0xFFF59E0B),
+        gradientColor = ParkColors.Warning,
         content = {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 when {
-                    isLoading -> CircularProgressIndicator()
-                    errorText != null && noInfoOnCard == null -> Text(errorText!!, color = Color.Red)
-                    noInfoOnCard == true -> Card(
-                        modifier = Modifier.width(400.dp).padding(vertical = 16.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        backgroundColor = Color(0xFFF87171).copy(alpha = 0.1f),
-                        elevation = 8.dp
+                    isChecking -> CircularProgressIndicator(color = ParkColors.Primary)
+                    noInfoOnCard == true -> StatusBanner("Thẻ chưa có dữ liệu. Vui lòng cấp thẻ mới trước.", isWarning = true)
+                    else -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
+                        AppCard(modifier = Modifier.width(480.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Rounded.LockOpen, null, tint = ParkColors.Warning, modifier = Modifier.size(22.dp))
+                                Text("Mở khóa thẻ bị chặn", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "⚠️",
-                                fontSize = 48.sp,
-                                modifier = Modifier.padding(bottom = 16.dp)
+                                text = "Khi thẻ bị khóa do nhập sai PIN 3 lần hoặc khách quên mã PIN, sử dụng chức năng này để mở khóa và cấp lại PIN mặc định.",
+                                fontSize = 14.sp,
+                                color = ParkColors.TextSecondary
                             )
-                            Text(
-                                "Thẻ chưa có dữ liệu",
-                                color = Color(0xFFF87171),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp
+                            Spacer(modifier = Modifier.height(16.dp))
+                            StatusBanner(errorText, isError = true)
+                            StatusBanner(successText)
+                            if (errorText != null || successText != null) Spacer(modifier = Modifier.height(12.dp))
+                            PrimaryButton(
+                                text = if (isProcessing) "Đang mở khóa..." else "Mở khóa thẻ",
+                                onClick = { showConfirmDialog = true },
+                                enabled = !isProcessing && noInfoOnCard == false,
+                                isLoading = isProcessing,
+                                leadingIcon = Icons.Rounded.LockOpen,
+                                backgroundColor = ParkColors.Warning,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                    }
-                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        ui.AppCard(modifier = Modifier.width(460.dp)) {
-                        Text(
-                            text = "Mở khóa thẻ bị chặn",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ui.ParkColors.TextPrimary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "Khi thẻ bị khóa do nhập sai PIN 5 lần, sử dụng chức năng này để đặt lại số lần thử.",
-                            fontSize = 14.sp,
-                            color = ui.ParkColors.TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        ui.StatusBanner(errorText, isError = true)
-                        ui.StatusBanner(successText)
-                        if (errorText != null || successText != null) Spacer(modifier = Modifier.height(12.dp))
-                        ui.PrimaryButton(
-                            text = "Mở khóa thẻ",
-                            onClick = doUnlock,
-                            enabled = !isLoading,
-                            isLoading = isLoading,
-                            backgroundColor = ui.ParkColors.Warning,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
 
-                        // Note
-                        Card(
-                            modifier = Modifier.width(400.dp).padding(top = 24.dp),
+                        Surface(
+                            modifier = Modifier.width(480.dp),
                             shape = RoundedCornerShape(12.dp),
-                            backgroundColor = Color(0xFF3B82F6).copy(alpha = 0.1f),
+                            color = ParkColors.PrimarySoft,
+                            border = BorderStroke(1.dp, ParkColors.PrimaryBorder),
                             elevation = 0.dp
                         ) {
-                            Row(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    text = "ℹ️",
-                                    fontSize = 20.sp,
-                                    modifier = Modifier.padding(end = 12.dp)
-                                )
-                                Column {
+                            Row(modifier = Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Icon(Icons.Rounded.Info, null, tint = ParkColors.Primary, modifier = Modifier.size(20.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("Lưu ý", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = ParkColors.Primary)
                                     Text(
-                                        text = "Lưu ý",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF3B82F6),
-                                        modifier = Modifier.padding(bottom = 4.dp)
-                                    )
-                                    Text(
-                                        text = "• Mở khóa bộ đếm sai PIN (về 5 lần thử)\n• Tự động cấp lại PIN mặc định 123456 (không cần PIN cũ)\n• Khách hàng sẽ phải đổi PIN mới khi đăng nhập lại",
+                                        text = "• Khôi phục bộ đếm sai PIN về 3 lần thử\n• Cấp lại PIN mặc định 123456 mà không cần PIN cũ\n• Toàn bộ thông tin cá nhân, ảnh đại diện và số dư vẫn được giữ nguyên\n• Khách hàng bắt buộc đổi PIN mới ở lần đăng nhập tiếp theo",
                                         fontSize = 12.sp,
-                                        color = ui.ParkColors.TextSecondary,
+                                        color = ParkColors.TextSecondary,
                                         lineHeight = 18.sp
                                     )
                                 }

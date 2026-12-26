@@ -11,8 +11,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollbarStyle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.defaultScrollbarStyle
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,7 +113,12 @@ fun PrimaryButton(
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
     val bg by animateColorAsState(
-        if (!enabled) ParkColors.BorderStrong else if (hovered) ParkColors.PrimaryDark else backgroundColor,
+        when {
+            !enabled -> ParkColors.BorderStrong
+            hovered && backgroundColor == ParkColors.Primary -> ParkColors.PrimaryDark
+            hovered -> backgroundColor.copy(alpha = 0.85f)
+            else -> backgroundColor
+        },
         tween(180)
     )
     val scale by animateFloatAsState(
@@ -134,7 +142,7 @@ fun PrimaryButton(
             Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -167,7 +175,7 @@ fun SecondaryButton(
             Icon(leadingIcon, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
         }
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -198,12 +206,12 @@ fun SidebarNavItem(
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Icon(icon, contentDescription = null, tint = if (selected) ParkColors.Primary else ParkColors.TextSecondary, modifier = Modifier.size(19.dp))
-        Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = if (selected) ParkColors.TextPrimary else ParkColors.TextSecondary)
+        Text(label, fontSize = 14.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium, color = if (selected) ParkColors.TextPrimary else ParkColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -260,6 +268,14 @@ fun InfoRow(label: String, value: String, valueColor: Color = ParkColors.TextPri
         if (showDivider) Divider(color = ParkColors.Border)
     }
 }
+
+@Composable
+fun darkScrollbarStyle(): ScrollbarStyle = defaultScrollbarStyle().copy(
+    unhoverColor = ParkColors.BorderStrong.copy(alpha = 0.7f),
+    hoverColor = ParkColors.Primary,
+    thickness = 6.dp,
+    minimalHeight = 28.dp
+)
 
 @Composable
 fun lightTextFieldColors() = TextFieldDefaults.outlinedTextFieldColors(

@@ -2,11 +2,14 @@ package component
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
@@ -20,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -97,7 +101,14 @@ fun CardHistoryDialog(
                         logs.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                             Text("Thẻ chưa có lịch sử giao dịch/hoạt động.", color = ParkColors.TextSecondary, fontSize = 13.sp)
                         }
-                        else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        else -> {
+                            val listState = rememberLazyListState()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                             items(logs) { log ->
                                 val (badgeText, badgeBg, badgeFg) = formatActionBadge(log.actionType)
                                 val (shortTitle, codeMeta) = parseLogTitleAndMeta(log.actionType, log.detail)
@@ -121,9 +132,9 @@ fun CardHistoryDialog(
                                             ) {
                                                 Text(badgeText, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = badgeFg, maxLines = 1, softWrap = false)
                                             }
-                                            Text(shortTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ParkColors.TextPrimary, maxLines = 1)
+                                            Text(shortTitle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = ParkColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        Text(metaLine, fontSize = 11.sp, color = ParkColors.TextSecondary, maxLines = 1)
+                                        Text(metaLine, fontSize = 11.sp, color = ParkColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(Modifier.width(12.dp))
                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -138,6 +149,13 @@ fun CardHistoryDialog(
                                         Text("Sau GD: ${formatVnAmount(log.balanceAfter.toString())}", fontSize = 11.sp, color = ParkColors.TextSecondary, maxLines = 1, softWrap = false)
                                     }
                                 }
+                            }
+                            }
+                                VerticalScrollbar(
+                                    adapter = rememberScrollbarAdapter(listState),
+                                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                                    style = ui.darkScrollbarStyle()
+                                )
                             }
                         }
                     }
@@ -158,10 +176,13 @@ fun CardHistoryDialog(
 
 private fun formatActionBadge(actionType: String): Triple<String, Color, Color> = when (actionType) {
     "TOPUP" -> Triple("Nạp tiền", ParkColors.SuccessBg, ParkColors.Success)
-    "GAME_PLAY" -> Triple("Chơi game", Color(0xFFEDE9FE), Color(0xFF6D28D9))
-    "GATE_ENTRY" -> Triple("Vào cổng", ParkColors.PrimarySoft, ParkColors.PrimaryDark)
-    "GATE_EXIT" -> Triple("Ra cổng", Color(0xFFFEF3C7), Color(0xFFB45309))
-    "MONTHLY_PASS" -> Triple("Vé tháng", Color(0xFFFCE7F3), Color(0xFFBE185D))
+    "GAME_PLAY" -> Triple("Chơi game", Color(0xFF4C1D95).copy(alpha = 0.45f), Color(0xFFC4B5FD))
+    "GATE_ENTRY" -> Triple("Vào cổng", ParkColors.PrimarySoft, ParkColors.Primary)
+    "GATE_EXIT" -> Triple("Ra cổng", ParkColors.WarningBg, ParkColors.Warning)
+    "MONTHLY_PASS" -> Triple("Vé tháng", Color(0xFF831843).copy(alpha = 0.45f), Color(0xFFF9A8D4))
+    "CARD_LOCK" -> Triple("Khóa thẻ", ParkColors.ErrorBg, ParkColors.Error)
+    "CARD_UNLOCK" -> Triple("Mở khóa", ParkColors.SuccessBg, ParkColors.Success)
+    "PIN_CHANGE" -> Triple("Đổi PIN", ParkColors.PrimarySoft, ParkColors.Primary)
     else -> Triple(actionType, ParkColors.SurfaceMuted, ParkColors.TextSecondary)
 }
 

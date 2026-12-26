@@ -2,11 +2,14 @@ package screen
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
@@ -19,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -27,12 +31,14 @@ import component.CardHistoryDialog
 import data.api.CardLogDTO
 import data.api.CardSummaryDTO
 import data.repository.CardRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import ui.ParkColors
 import util.formatVnAmount
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import java.util.Base64
 
 @Composable
@@ -44,9 +50,11 @@ fun CardListScreen(repository: CardRepository) {
     var errorText by remember { mutableStateOf<String?>(null) }
     var successText by remember { mutableStateOf<String?>(null) }
 
-    // Lock dialog
+    // Lock & Unlock dialogs
     var lockTargetCard by remember { mutableStateOf<CardSummaryDTO?>(null) }
+    var unlockTargetCard by remember { mutableStateOf<CardSummaryDTO?>(null) }
     var lockReasonInput by remember { mutableStateOf("") }
+    var isActionBusy by remember { mutableStateOf(false) }
 
     // History & Avatar dialog
     var historyTargetCard by remember { mutableStateOf<CardSummaryDTO?>(null) }
@@ -55,24 +63,31 @@ fun CardListScreen(repository: CardRepository) {
     var isHistoryLoading by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
+    var loadJob by remember { mutableStateOf<Job?>(null) }
 
     fun loadCards() {
-        scope.launch {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             isLoading = true
             errorText = null
             repository.getCards(
-                search = search.takeIf { it.isNotBlank() },
+                search = search.trim().takeIf { it.isNotBlank() },
                 status = statusFilter.takeIf { it != "ALL" }
             ).onSuccess {
                 cards = it
             }.onFailure {
-                errorText = it.message
+                if (it !is kotlinx.coroutines.CancellationException) {
+                    errorText = it.message
+                }
             }
             isLoading = false
         }
     }
 
-    LaunchedEffect(Unit) { loadCards() }
+    LaunchedEffect(search, statusFilter) {
+        if (search.isNotEmpty()) delay(250L)
+        loadCards()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ui.SectionHeader(
@@ -94,7 +109,19 @@ fun CardListScreen(repository: CardRepository) {
                 value = search,
                 onValueChange = { search = it },
                 placeholder = { Text("Tìm theo ID, họ tên, SĐT...") },
-                modifier = Modifier.weight(1f),
+                trailingIcon = if (search.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Rounded.Clear, contentDescription = "Xóa từ khóa", tint = ParkColors.TextSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                } else null,
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                        loadCards()
+                        true
+                    } else false
+                },
                 colors = ui.lightTextFieldColors(),
                 shape = RoundedCornerShape(10.dp),
                 singleLine = true
@@ -102,7 +129,7 @@ fun CardListScreen(repository: CardRepository) {
             listOf("ALL" to "Tất cả", "ACTIVE" to "Hoạt động", "LOCKED" to "Bị khóa").forEach { (key, label) ->
                 val selected = statusFilter == key
                 Button(
-                    onClick = { statusFilter = key; loadCards() },
+                    onClick = { statusFilter = key },
                     colors = ButtonDefaults.buttonColors(
                         backgroundColor = if (selected) ParkColors.Primary else ParkColors.Surface,
                         contentColor = if (selected) Color.White else ParkColors.TextPrimary
@@ -133,7 +160,13 @@ fun CardListScreen(repository: CardRepository) {
                 Text("Chưa có thẻ nào phù hợp.", color = ParkColors.TextSecondary)
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val listState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 items(cards, key = { it.id }) { card ->
                     val isLocked = card.status != "ACTIVE"
                     Card(
@@ -167,7 +200,7 @@ fun CardListScreen(repository: CardRepository) {
                                         Box(
                                             modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(ParkColors.PrimarySoft).padding(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            Text("TRONG CÔNG VIÊN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ParkColors.PrimaryDark)
+                                            Text("TRONG CÔNG VIÊN", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ParkColors.Primary)
                                         }
                                     }
                                 }
@@ -190,15 +223,19 @@ fun CardListScreen(repository: CardRepository) {
                                     onClick = {
                                         historyTargetCard = card
                                         historyAvatar = null
+                                        historyLogs = emptyList()
                                         isHistoryLoading = true
+                                        errorText = null
                                         scope.launch {
                                             repository.getCardAvatar(card.id).onSuccess { b64 ->
                                                 historyAvatar = if (!b64.isNullOrBlank()) {
-                                                    runCatching {
-                                                        val bytes = Base64.getDecoder().decode(b64)
-                                                        val skiaImg = SkiaImage.makeFromEncoded(bytes)
-                                                        org.jetbrains.skia.Bitmap.makeFromImage(skiaImg).asComposeImageBitmap()
-                                                    }.getOrNull()
+                                                    withContext(Dispatchers.Default) {
+                                                        runCatching {
+                                                            val bytes = Base64.getDecoder().decode(b64)
+                                                            val skiaImg = SkiaImage.makeFromEncoded(bytes)
+                                                            org.jetbrains.skia.Bitmap.makeFromImage(skiaImg).asComposeImageBitmap()
+                                                        }.getOrNull()
+                                                    }
                                                 } else null
                                             }
                                             repository.getCardHistory(card.id)
@@ -217,16 +254,8 @@ fun CardListScreen(repository: CardRepository) {
 
                                 if (isLocked) {
                                     Button(
-                                        onClick = {
-                                            scope.launch {
-                                                repository.updateCardStatus(card.id, "ACTIVE", null)
-                                                    .onSuccess {
-                                                        successText = "Đã mở khóa thẻ #${card.id}"
-                                                        loadCards()
-                                                    }
-                                                    .onFailure { errorText = it.message }
-                                            }
-                                        },
+                                        onClick = { unlockTargetCard = card },
+                                        enabled = !isActionBusy,
                                         colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Success, contentColor = Color.White),
                                         shape = RoundedCornerShape(8.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
@@ -239,6 +268,7 @@ fun CardListScreen(repository: CardRepository) {
                                             lockTargetCard = card
                                             lockReasonInput = ""
                                         },
+                                        enabled = !isActionBusy,
                                         colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Error, contentColor = Color.White),
                                         shape = RoundedCornerShape(8.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
@@ -251,31 +281,45 @@ fun CardListScreen(repository: CardRepository) {
                     }
                 }
             }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(listState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    style = ui.darkScrollbarStyle()
+                )
+            }
         }
     }
 
     // Dialog khóa thẻ
     lockTargetCard?.let { target ->
         AlertDialog(
-            onDismissRequest = { lockTargetCard = null },
-            title = { Text("Khóa thẻ #${target.id} — ${target.fullName ?: ""}", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { if (!isActionBusy) lockTargetCard = null },
+            backgroundColor = ParkColors.Surface,
+            shape = RoundedCornerShape(14.dp),
+            title = { Text("Khóa thẻ #${target.id} — ${target.fullName ?: ""}", fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Nhập lý do khóa (sẽ hiển thị cho khách hàng khi quẹt thẻ):", fontSize = 13.sp, color = ParkColors.TextSecondary)
                     OutlinedTextField(
                         value = lockReasonInput,
-                        onValueChange = { lockReasonInput = it },
+                        onValueChange = { if (it.length <= 200) lockReasonInput = it },
                         placeholder = { Text("VD: Khách báo mất thẻ / Khóa tạm thời") },
                         modifier = Modifier.fillMaxWidth(),
+                        colors = ui.lightTextFieldColors(),
+                        shape = RoundedCornerShape(10.dp),
                         singleLine = true
                     )
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = !isActionBusy,
                     onClick = {
                         val reason = lockReasonInput.trim().ifEmpty { "Bị khóa bởi quản trị viên" }
                         scope.launch {
+                            isActionBusy = true
+                            errorText = null
+                            successText = null
                             repository.updateCardStatus(target.id, "LOCKED", reason)
                                 .onSuccess {
                                     successText = "Đã khóa thẻ #${target.id}"
@@ -283,13 +327,61 @@ fun CardListScreen(repository: CardRepository) {
                                     loadCards()
                                 }
                                 .onFailure { errorText = it.message }
+                            isActionBusy = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Error, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Error, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp)
                 ) { Text("Xác nhận khóa") }
             },
             dismissButton = {
-                TextButton(onClick = { lockTargetCard = null }) { Text("Hủy") }
+                TextButton(enabled = !isActionBusy, onClick = { lockTargetCard = null }) {
+                    Text("Hủy", color = ParkColors.TextSecondary)
+                }
+            }
+        )
+    }
+
+    // Dialog xác nhận mở khóa từ xa
+    unlockTargetCard?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isActionBusy) unlockTargetCard = null },
+            backgroundColor = ParkColors.Surface,
+            shape = RoundedCornerShape(14.dp),
+            title = { Text("Mở khóa thẻ #${target.id}?", fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary) },
+            text = {
+                Text(
+                    "Xác nhận mở khóa trạng thái trên hệ thống cho thẻ #${target.id} (${target.fullName ?: "Chưa có tên"}). Lưu ý: nếu thẻ bị khóa do sai PIN 3 lần trên chip, cần mở khóa trực tiếp tại mục 'Mở khóa thẻ'.",
+                    fontSize = 13.sp,
+                    color = ParkColors.TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isActionBusy,
+                    onClick = {
+                        scope.launch {
+                            isActionBusy = true
+                            errorText = null
+                            successText = null
+                            repository.updateCardStatus(target.id, "ACTIVE", null)
+                                .onSuccess {
+                                    successText = "Đã mở khóa thẻ #${target.id}"
+                                    unlockTargetCard = null
+                                    loadCards()
+                                }
+                                .onFailure { errorText = it.message }
+                            isActionBusy = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Success, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp)
+                ) { Text("Xác nhận mở khóa") }
+            },
+            dismissButton = {
+                TextButton(enabled = !isActionBusy, onClick = { unlockTargetCard = null }) {
+                    Text("Hủy", color = ParkColors.TextSecondary)
+                }
             }
         )
     }

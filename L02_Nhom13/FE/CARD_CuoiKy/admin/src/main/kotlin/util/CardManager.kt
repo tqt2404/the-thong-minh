@@ -31,7 +31,9 @@ object CardManager {
     // Khoa bao mat Pin (Giong het ben JavaCard) - Load from .env
     private val TRANSPORT_KEY_STRING: String = envProperties.getProperty("TRANSPORT_KEY_STRING", "")
 
+    @Volatile
     var activeCard: Card? = null
+    @Volatile
     var activeChannel: CardChannel? = null
     var isConnectedState by mutableStateOf(false)
     var connectedCardLabel by mutableStateOf<String?>(null)
@@ -61,8 +63,11 @@ object CardManager {
         block[0] = data.size.toByte() // Byte dau luu do dai
         System.arraycopy(data, 0, block, 1, data.size) // Copy data vao sau do
 
-        // Ma hoa AES-128 ECB NoPadding
-        val keySpec = SecretKeySpec(TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8), "AES")
+        val keyBytes = TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8)
+        if (keyBytes.size != 16) {
+            throw IllegalStateException("Thiếu cấu hình TRANSPORT_KEY_STRING (16 bytes) trong file .env")
+        }
+        val keySpec = SecretKeySpec(keyBytes, "AES")
         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, keySpec)
 
@@ -75,7 +80,7 @@ object CardManager {
         watcherJob = null
 
         try {
-            activeCard?.disconnect(true)
+            activeCard?.disconnect(false)
         } catch (_: Exception) {
         }
 
@@ -86,6 +91,18 @@ object CardManager {
         connectedDbId = null
         isConnectedEmpty = false
         onCardRemoved?.invoke()
+    }
+
+    /** Dịch lỗi PC/SC (nhất là SCARD_W_RESET_CARD) sang thông báo tiếng Việt và tự xóa handle cũ. */
+    fun formatCardError(e: Exception): String {
+        val raw = e.toString()
+        if (raw.contains("SCARD_W_RESET_CARD", ignoreCase = true) ||
+            raw.contains("SCARD_W_REMOVED_CARD", ignoreCase = true)
+        ) {
+            disconnect()
+            return "Thẻ vừa bị reset hoặc bị ứng dụng khác tác động. Vui lòng bấm 'Kết nối thẻ' lại!"
+        }
+        return e.message ?: raw
     }
 
     data class InlineConnectResult(val isEmpty: Boolean, val dbId: Int? = null)
@@ -263,22 +280,16 @@ object CardManager {
     //------------------------------------------------------------------------------------------------------------------
 
     fun verifyPinOnCard(pinBytes: ByteArray): Boolean {
-        println("DEBUG: Verifying PIN with bytes: ${pinBytes.joinToString(" ") { "%02X".format(it) }}")
-
-        // Ma hoa PIN truoc khi gui
         val encryptedPin = encryptTransportBlock(pinBytes)
-
         val cmd = CommandAPDU(0x00, 0x00, 0x00, 0x00, encryptedPin)
         val resp = sendApdu(cmd)
-
-        println("DEBUG: Verify response SW: ${String.format("%04X", resp.sw)}, Data: ${resp.data.joinToString(" ") { "%02X".format(it) }}")
 
         return if (resp.sw == 0x9000) {
             true
         } else {
             val swHex = String.format("%04X", resp.sw)
             val triesRemaining = if (resp.data.isNotEmpty()) resp.data[0].toInt() else -1
-            throw Exception("Failed to verify PIN. SW=$swHex, Tries remaining: $triesRemaining")
+            throw Exception("Xác thực PIN thất bại (SW=$swHex, còn $triesRemaining lần thử)")
         }
     }
 
@@ -505,13 +516,6 @@ object CardManager {
 
         // Copy khoi ma hoa vao buffer
         encryptedPin.copyInto(buffer, pos)
-
-        // DEBUG: In ra để check
-        println("=== UPDATE PIN DEBUG ===")
-        println("Message size: ${messageBytes.size}")
-        println("Sig size: ${sigBytes.size}")
-        println("Encrypted Pin size: ${encryptedPin.size}")
-        println("Total buffer size: ${buffer.size}")
 
         val cmd = CommandAPDU(0x00, 0x03, 0x00, 0x00, buffer)
         val resp = ch.transmit(cmd)

@@ -6,43 +6,40 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import component.DatePickerDialog
 import data.api.RetrofitInstance
 import data.model.CardInfo
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
-import viewmodel.CreateCardViewModel
+import ui.*
 import utils.CardManager
 import utils.encodeAvatarToByteArray
 import viewmodel.CreateCardState
-import javax.smartcardio.CommandAPDU
-import java.util.regex.Pattern
-import java.text.SimpleDateFormat
-import java.util.Locale
+import viewmodel.CreateCardViewModel
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import component.DatePickerDialog
 
 @Composable
 fun CreateCardScreen(navigator: Navigator) {
     val cardRepository = remember { CardRepository(RetrofitInstance.cardApi) }
     val viewModel = remember { CreateCardViewModel(cardRepository) }
+    val scope = rememberCoroutineScope()
 
     var idCard by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
@@ -51,89 +48,101 @@ fun CreateCardScreen(navigator: Navigator) {
     var phoneNumber by remember { mutableStateOf("") }
     val pin = "123456" // PIN mặc định khi phát hành thẻ mới
     var avatarImage by remember { mutableStateOf<ImageBitmap?>(null) }
-    var avatarPath by remember { mutableStateOf("") }
+    var avatarBytes by remember { mutableStateOf(ByteArray(0)) }
+    var avatarError by remember { mutableStateOf<String?>(null) }
     var showDialog by remember { mutableStateOf(false) }
+    var isSuccessDialog by remember { mutableStateOf(false) }
     var dialogMessage by remember { mutableStateOf("") }
     var hasCardInfo by remember { mutableStateOf(false) }
-
-    // Quản lý hiện/ẩn date picker dialog
     var showDatePicker by remember { mutableStateOf(false) }
 
-    // Đúng: Check xem thẻ đã thật sự có dữ liệu hay chưa, tương tự như màn xem info
     LaunchedEffect(Unit) {
         try {
-            val infoResp = withContext(Dispatchers.IO) {
-                // Gửi luôn lệnh lấy info
-                val cmd = CommandAPDU(0x00, 0x05, 0x00, 0x00)
-                val card = CardManager.activeCard
-                card?.basicChannel?.transmit(cmd)
-            }
-            hasCardInfo = infoResp?.let { it.sw == 0x9000 && it.data.any { b -> b != 0.toByte() } } ?: false
+            hasCardInfo = withContext(Dispatchers.IO) { !CardManager.isCardEmpty() }
         } catch (_: Exception) {
             hasCardInfo = false
         }
     }
 
-    // Theo dõi trạng thái tạo thẻ
     LaunchedEffect(viewModel.state) {
-        if (viewModel.state is CreateCardState.Success) {
-            val newId = (viewModel.state as CreateCardState.Success).cardId
-            CardManager.isConnectedEmpty = false
-            CardManager.connectedDbId = newId
-            CardManager.connectedCardLabel = "Đang cắm: Thẻ #$newId${if (fullName.isNotBlank()) " — $fullName" else ""}"
-            dialogMessage = "Tạo thẻ #$newId thành công!"
-            showDialog = true
-        } else if (viewModel.state is CreateCardState.Error) {
-            dialogMessage = (viewModel.state as CreateCardState.Error).msg
-            showDialog = true
+        when (val st = viewModel.state) {
+            is CreateCardState.Success -> {
+                val newId = st.cardId
+                CardManager.isConnectedEmpty = false
+                CardManager.connectedDbId = newId
+                CardManager.connectedCardLabel = "Đang cắm: Thẻ #$newId${if (fullName.isNotBlank()) " — ${fullName.trim()}" else ""}"
+                isSuccessDialog = true
+                dialogMessage = "Tạo thẻ #$newId thành công! PIN mặc định là 123456 (khách hàng sẽ bắt buộc đổi PIN ở lần đăng nhập đầu tiên)."
+                showDialog = true
+            }
+            is CreateCardState.Error -> {
+                isSuccessDialog = false
+                dialogMessage = st.msg
+                showDialog = true
+            }
+            else -> Unit
         }
     }
 
+    val trimmedName = fullName.trim()
+    val trimmedAddr = address.trim()
     val estimatedBytes by derivedStateOf {
-        val sampleIdBytes = 4 // dự phòng cho ID 1..999
-        val lengths = listOf(
-            sampleIdBytes,
-            idCard.toByteArray(Charsets.UTF_8).size,
-            fullName.toByteArray(Charsets.UTF_8).size,
-            dateOfBirth.toByteArray(Charsets.UTF_8).size,
-            address.toByteArray(Charsets.UTF_8).size,
-            phoneNumber.toByteArray(Charsets.UTF_8).size
+        estimateInfoBytes(idCard, trimmedName, dateOfBirth, trimmedAddr, phoneNumber, cardIdPlaceholderBytes = 4)
+    }
+    val oversizedField by derivedStateOf {
+        findOversizedField(
+            listOf(
+                "Họ và tên" to trimmedName,
+                "Địa chỉ" to trimmedAddr
+            )
         )
-        lengths.sumOf { 1 + it }
     }
 
-    // Chỉ khi các trường hợp lệ, nút tạo mới enabled
     val isFormValid by derivedStateOf {
         isValidCCCD(idCard) &&
-                fullName.isNotBlank() &&
-                address.isNotBlank() &&
-                isValidPhoneNumber(phoneNumber) &&
-                isValidBirthDate(dateOfBirth) &&
-                estimatedBytes <= 115 &&
-                !hasCardInfo
+            trimmedName.isNotBlank() &&
+            trimmedAddr.isNotBlank() &&
+            isValidPhoneNumber(phoneNumber) &&
+            isValidBirthDate(dateOfBirth) &&
+            oversizedField == null &&
+            estimatedBytes <= CHIP_INFO_MAX_TOTAL_BYTES &&
+            !hasCardInfo
     }
 
-    // Dialog thông báo trạng thái (sau khi tạo thẻ)
     if (showDialog) {
         AlertDialog(
             onDismissRequest = { showDialog = false },
-            title = { Text("Thông báo") },
-            text = { Text(dialogMessage) },
+            backgroundColor = ParkColors.Surface,
+            shape = RoundedCornerShape(14.dp),
+            title = {
+                Text(
+                    if (isSuccessDialog) "Cấp thẻ thành công" else "Không thể tạo thẻ",
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSuccessDialog) ParkColors.Success else ParkColors.Error
+                )
+            },
+            text = { Text(dialogMessage, color = ParkColors.TextPrimary, fontSize = 14.sp) },
             confirmButton = {
                 Button(
                     onClick = {
-                        navigator.navigateTo(Screen.FeatureMenu)
                         showDialog = false
-                    }
-                ) { Text("OK") }
+                        if (isSuccessDialog) {
+                            navigator.navigateTo(Screen.ViewCardInfo)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(backgroundColor = ParkColors.Primary, contentColor = Color.White),
+                    shape = RoundedCornerShape(8.dp)
+                ) { Text("OK", fontWeight = FontWeight.SemiBold) }
             }
         )
     }
 
-    // Hiện DatePicker dialog nếu true
     if (showDatePicker) {
         DatePickerDialog(
-            initialDate = runCatching { LocalDate.parse(dateOfBirth, DateTimeFormatter.ofPattern("dd/MM/yyyy")) }.getOrDefault(LocalDate.now()),
+            initialDate = runCatching { LocalDate.parse(dateOfBirth, DateTimeFormatter.ofPattern("dd/MM/yyyy")) }
+                .getOrDefault(LocalDate.now().minusYears(20)),
+            minDate = LocalDate.of(1900, 1, 1),
+            maxDate = LocalDate.now().minusDays(1),
             onDateSelected = { selectedDate ->
                 dateOfBirth = selectedDate.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
             },
@@ -141,114 +150,60 @@ fun CreateCardScreen(navigator: Navigator) {
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ui.ParkColors.Background)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            ui.SectionHeader(
-                title = "Cấp thẻ mới",
-                subtitle = "Nhập đầy đủ thông tin chủ thẻ"
-            )
+    Box(modifier = Modifier.fillMaxSize().background(ParkColors.Background)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            SectionHeader(title = "Cấp thẻ mới", subtitle = "Khởi tạo thẻ thành viên mới với mã PIN mặc định 123456")
 
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 16.dp),
+                modifier = Modifier.fillMaxSize().padding(top = 16.dp),
                 contentAlignment = Alignment.TopCenter
             ) {
                 if (hasCardInfo) {
-                    ui.StatusBanner(
-                        message = "Thẻ đã có thông tin. Bạn không thể đăng ký tạo thẻ mới trên thẻ này.",
+                    StatusBanner(
+                        message = "Thẻ đang cắm đã có dữ liệu. Vui lòng sử dụng phôi thẻ trắng để cấp thẻ mới.",
                         isWarning = true
                     )
                 } else {
-                    // Nếu chưa có thông tin, render form như cũ
                     Row(
-                        modifier = Modifier.fillMaxWidth(0.9f),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        // Left column - Avatar
-                        Card(
-                            modifier = Modifier
-                                .width(320.dp)
-                                .height(550.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            backgroundColor = Color(0xFF1E293B),
-                            elevation = 8.dp
-                        ) {
+                        // Cột trái - Ảnh đại diện
+                        AppCard(modifier = Modifier.width(290.dp)) {
                             Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "📸 Ảnh đại diện",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF1F5F9)
-                                )
-
-                                Spacer(modifier = Modifier.height(20.dp))
+                                Text("Ảnh đại diện", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
 
                                 Box(
                                     modifier = Modifier
-                                        .size(220.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(
-                                            brush = Brush.linearGradient(
-                                                colors = listOf(
-                                                    Color(0xFF334155),
-                                                    Color(0xFF475569)
-                                                )
-                                            )
-                                        )
-                                        .border(
-                                            width = 3.dp,
-                                            brush = Brush.linearGradient(
-                                                colors = listOf(
-                                                    Color(0xFF6366F1),
-                                                    Color(0xFF8B5CF6)
-                                                )
-                                            ),
-                                            shape = RoundedCornerShape(20.dp)
-                                        ),
+                                        .size(200.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(ParkColors.SurfaceMuted)
+                                        .border(1.5.dp, ParkColors.PrimaryBorder, RoundedCornerShape(14.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (avatarImage != null) {
                                         androidx.compose.foundation.Image(
                                             bitmap = avatarImage!!,
                                             contentDescription = "Avatar",
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(RoundedCornerShape(20.dp)),
+                                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
                                             contentScale = ContentScale.Crop
                                         )
                                     } else {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Text(
-                                                text = "👤",
-                                                fontSize = 90.sp
-                                            )
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text(
-                                                text = "Chưa có ảnh",
-                                                color = Color(0xFF94A3B8),
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Rounded.Person, null, tint = ParkColors.TextMuted, modifier = Modifier.size(64.dp))
+                                            Text("Chưa chọn ảnh", color = ParkColors.TextSecondary, fontSize = 13.sp)
                                         }
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(24.dp))
-
-                                Button(
+                                SecondaryButton(
+                                    text = "Chọn ảnh",
+                                    leadingIcon = Icons.Rounded.Upload,
                                     onClick = {
                                         val fileDialog = java.awt.FileDialog(
                                             null as java.awt.Frame?,
@@ -257,194 +212,140 @@ fun CreateCardScreen(navigator: Navigator) {
                                         )
                                         fileDialog.file = "*.jpg;*.jpeg;*.png;*.bmp"
                                         fileDialog.isVisible = true
-
                                         fileDialog.file?.let { fileName ->
-                                            val file = java.io.File(fileDialog.directory + fileName)
-                                            avatarPath = file.absolutePath
-                                            try {
-                                                val bytes = file.readBytes()
-                                                val skiaImage = Image.makeFromEncoded(bytes)
-                                                avatarImage = org.jetbrains.skia.Bitmap.makeFromImage(skiaImage).asComposeImageBitmap()
-                                            } catch (e: Exception) {
-                                                e.printStackTrace()
+                                            val path = fileDialog.directory + fileName
+                                            avatarError = null
+                                            scope.launch {
+                                                runCatching {
+                                                    withContext(Dispatchers.IO) {
+                                                        val encoded = encodeAvatarToByteArray(path, maxSize = 8192)
+                                                        val skiaImg = Image.makeFromEncoded(encoded)
+                                                        Pair(encoded, org.jetbrains.skia.Bitmap.makeFromImage(skiaImg).asComposeImageBitmap())
+                                                    }
+                                                }.onSuccess { (encoded, bmp) ->
+                                                    avatarBytes = encoded
+                                                    avatarImage = bmp
+                                                }.onFailure {
+                                                    avatarError = it.message ?: "Không đọc được tệp ảnh hợp lệ (<= 8KB)"
+                                                }
                                             }
                                         }
                                     },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        backgroundColor = Color(0xFF6366F1)
-                                    ),
-                                    shape = RoundedCornerShape(14.dp),
-                                    elevation = ButtonDefaults.elevation(
-                                        defaultElevation = 4.dp,
-                                        pressedElevation = 8.dp
-                                    )
-                                ) {
-                                    Text(
-                                        "📁 Chọn ảnh",
-                                        fontSize = 16.sp,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                    modifier = Modifier.fillMaxWidth()
+                                )
 
-                                if (avatarPath.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.height(16.dp))
-                                    Card(
-                                        backgroundColor = Color(0xFF10B981).copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "✓ Đã chọn ảnh",
-                                            fontSize = 14.sp,
-                                            color = Color(0xFF10B981),
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(12.dp)
-                                        )
-                                    }
+                                StatusBanner(avatarError, isError = true)
+                                if (avatarBytes.isNotEmpty()) {
+                                    StatusBanner("Đã chọn ảnh đại diện")
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.width(24.dp))
-
-                        // Right column - Form
-                        Card(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(550.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            backgroundColor = Color(0xFF1E293B),
-                            elevation = 8.dp
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(28.dp)
-                            ) {
-                                Text(
-                                    text = "📋 Thông tin cá nhân",
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFF1F5F9)
-                                )
-
-                                Spacer(modifier = Modifier.height(24.dp))
+                        // Cột phải - Biểu mẫu thông tin cá nhân
+                        AppCard(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Text("Thông tin chủ thẻ", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+                                Spacer(modifier = Modifier.height(16.dp))
 
                                 Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .verticalScroll(rememberScrollState())
+                                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            FormTextField(
-                                                value = idCard,
-                                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 12) idCard = it },
-                                                label = "🪪 Số CCCD"
-                                            )
-                                            if (idCard.isNotEmpty() && !isValidCCCD(idCard)) {
-                                                Text(
-                                                    "CCCD phải đủ 12 số",
-                                                    color = Color.Red,
-                                                    fontSize = 12.sp
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            Column {
+                                                FormTextField(
+                                                    value = idCard,
+                                                    onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 12) idCard = it },
+                                                    label = "Số CCCD (12 chữ số)"
                                                 )
-                                            }
-                                            Spacer(modifier = Modifier.height(18.dp))
-
-                                            FormTextField(
-                                                value = fullName,
-                                                onValueChange = { fullName = it },
-                                                label = "👤 Họ và tên"
-                                            )
-                                            Spacer(modifier = Modifier.height(18.dp))
-
-                                            // Form Date Picker Field (Compose)
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { showDatePicker = true }
-                                            ) {
-                                                OutlinedTextField(
-                                                    value = dateOfBirth,
-                                                    onValueChange = {},
-                                                    label = {
-                                                        Text("🎂 Ngày sinh (DD/MM/YYYY)")
-                                                    },
-                                                    readOnly = true,
-                                                    enabled = false, // 👈 QUAN TRỌNG
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    colors = TextFieldDefaults.outlinedTextFieldColors(
-                                                        disabledTextColor = Color(0xFFF1F5F9),
-                                                        disabledBorderColor = Color(0xFF475569),
-                                                        disabledLabelColor = Color(0xFF94A3B8),
-                                                        backgroundColor = Color(0xFF0F172A)
-                                                    ),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    singleLine = true
-                                                )
+                                                if (idCard.isNotEmpty() && !isValidCCCD(idCard)) {
+                                                    Text("CCCD phải đủ 12 chữ số", color = ParkColors.Error, fontSize = 12.sp)
+                                                }
                                             }
 
-                                            if (dateOfBirth.isNotEmpty() && !isValidBirthDate(dateOfBirth)) {
-                                                Text(
-                                                    "Ngày sinh không hợp lệ (dd/MM/yyyy) và phải nhỏ hơn ngày hiện tại",
-                                                    color = Color.Red,
-                                                    fontSize = 12.sp
+                                            Column {
+                                                FormTextField(
+                                                    value = fullName,
+                                                    onValueChange = { fullName = it },
+                                                    label = "Họ và tên"
                                                 )
+                                                if (!isWithinFieldByteLimit(trimmedName)) {
+                                                    Text("Họ tên quá dài so với dung lượng lưu trữ của thẻ", color = ParkColors.Error, fontSize = 12.sp)
+                                                }
                                             }
-                                            Spacer(modifier = Modifier.height(18.dp))
 
-                                            FormTextField(
-                                                value = phoneNumber,
-                                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 10) phoneNumber = it },
-                                                label = "📱 Số điện thoại"
-                                            )
-                                            if (phoneNumber.isNotEmpty() && !isValidPhoneNumber(phoneNumber)) {
-                                                val msg = if (!Regex("^(03|05|07|08|09).*").matches(phoneNumber))
-                                                    "SĐT phải bắt đầu bằng 03, 05, 07, 08 hoặc 09"
-                                                else "Số điện thoại phải đủ 10 số"
-                                                Text(
-                                                    msg,
-                                                    color = Color.Red,
-                                                    fontSize = 12.sp
-                                                )
+                                            Column {
+                                                Box(modifier = Modifier.fillMaxWidth().clickable { showDatePicker = true }) {
+                                                    OutlinedTextField(
+                                                        value = dateOfBirth,
+                                                        onValueChange = {},
+                                                        label = { Text("Ngày sinh (DD/MM/YYYY)") },
+                                                        trailingIcon = { Icon(Icons.Rounded.CalendarMonth, null, tint = ParkColors.Primary) },
+                                                        readOnly = true,
+                                                        enabled = false,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        colors = TextFieldDefaults.outlinedTextFieldColors(
+                                                            disabledTextColor = ParkColors.TextPrimary,
+                                                            disabledBorderColor = ParkColors.BorderStrong,
+                                                            disabledLabelColor = ParkColors.TextSecondary,
+                                                            backgroundColor = ParkColors.Background
+                                                        ),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        singleLine = true
+                                                    )
+                                                }
+                                                if (dateOfBirth.isNotEmpty() && !isValidBirthDate(dateOfBirth)) {
+                                                    Text("Ngày sinh phải nhỏ hơn ngày hiện tại (dd/MM/yyyy)", color = ParkColors.Error, fontSize = 12.sp)
+                                                }
                                             }
-                                            Spacer(modifier = Modifier.height(18.dp))
+
+                                            Column {
+                                                FormTextField(
+                                                    value = phoneNumber,
+                                                    onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 10) phoneNumber = it },
+                                                    label = "Số điện thoại"
+                                                )
+                                                if (phoneNumber.isNotEmpty() && !isValidPhoneNumber(phoneNumber)) {
+                                                    val msg = if (!Regex("^(03|05|07|08|09).*").matches(phoneNumber))
+                                                        "SĐT phải bắt đầu bằng 03, 05, 07, 08 hoặc 09"
+                                                    else "Số điện thoại phải đủ 10 số"
+                                                    Text(msg, color = ParkColors.Error, fontSize = 12.sp)
+                                                }
+                                            }
                                         }
 
-                                        Spacer(modifier = Modifier.width(20.dp))
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            Column {
+                                                FormTextField(
+                                                    value = address,
+                                                    onValueChange = { address = it },
+                                                    label = "Địa chỉ"
+                                                )
+                                                if (!isWithinFieldByteLimit(trimmedAddr)) {
+                                                    Text("Địa chỉ quá dài so với dung lượng lưu trữ của thẻ", color = ParkColors.Error, fontSize = 12.sp)
+                                                }
+                                            }
 
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            FormTextField(
-                                                value = address,
-                                                onValueChange = { address = it },
-                                                label = "🏠 Địa chỉ"
-                                            )
-                                            Spacer(modifier = Modifier.height(18.dp))
-
-                                            Card(
-                                                backgroundColor = Color(0xFF0F172A),
+                                            Surface(
+                                                color = ParkColors.Background,
                                                 shape = RoundedCornerShape(12.dp),
-                                                border = BorderStroke(1.dp, Color(0xFF334155)),
+                                                border = BorderStroke(1.dp, ParkColors.Border),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Column(modifier = Modifier.padding(14.dp)) {
-                                                    Text("🔐 PIN mặc định: 123456", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                                    Spacer(Modifier.height(4.dp))
+                                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        Icon(Icons.Rounded.VpnKey, null, tint = ParkColors.Primary, modifier = Modifier.size(16.dp))
+                                                        Text("PIN mặc định: 123456", color = ParkColors.Primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                    }
                                                     Text(
-                                                        "Khách hàng sẽ bắt buộc đổi PIN khi đăng nhập lần đầu.",
-                                                        color = Color(0xFF94A3B8),
+                                                        "Khách hàng sẽ bắt buộc đổi mã PIN trong lần đăng nhập đầu tiên.",
+                                                        color = ParkColors.TextSecondary,
                                                         fontSize = 12.sp
                                                     )
-                                                    Spacer(Modifier.height(8.dp))
                                                     Text(
-                                                        "Dung lượng chip: $estimatedBytes / 115 bytes",
-                                                        color = if (estimatedBytes <= 115) Color(0xFF10B981) else Color(0xFFF87171),
+                                                        "Dung lượng đã dùng: $estimatedBytes / $CHIP_INFO_MAX_TOTAL_BYTES byte",
+                                                        color = if (estimatedBytes <= CHIP_INFO_MAX_TOTAL_BYTES) ParkColors.Success else ParkColors.Error,
                                                         fontSize = 12.sp,
                                                         fontWeight = FontWeight.SemiBold
                                                     )
@@ -454,71 +355,36 @@ fun CreateCardScreen(navigator: Navigator) {
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(24.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
 
-                                // Action buttons
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { navigator.navigateTo(Screen.FeatureMenu) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(54.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = Color(0xFFF87171)
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(2.dp, Color(0xFFF87171))
-                                    ) {
-                                        Text(
-                                            "Hủy bỏ",
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-
-                                    Button(
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    SecondaryButton(
+                                        text = "Hủy bỏ",
+                                        onClick = { navigator.navigateTo(Screen.CardList) },
+                                        textColor = ParkColors.Error,
+                                        borderColor = ParkColors.ErrorBorder,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    PrimaryButton(
+                                        text = "Tạo thẻ mới",
+                                        leadingIcon = Icons.Rounded.PersonAdd,
+                                        enabled = isFormValid && viewModel.state !is CreateCardState.Loading,
+                                        isLoading = viewModel.state is CreateCardState.Loading,
                                         onClick = {
-                                            try {
-                                                val avatarBytes = if (avatarPath.isNotEmpty())
-                                                    encodeAvatarToByteArray(avatarPath) else ByteArray(0)
-                                                val cardInfo = CardInfo(
+                                            viewModel.createCard(
+                                                CardInfo(
                                                     idCard = idCard,
-                                                    fullName = fullName,
+                                                    fullName = trimmedName,
                                                     dateOfBirth = dateOfBirth,
-                                                    address = address,
+                                                    address = trimmedAddr,
                                                     phoneNumber = phoneNumber,
                                                     pin = pin,
                                                     avatarBytes = avatarBytes
                                                 )
-                                                viewModel.createCard(cardInfo)
-                                            } catch (e: Exception) {
-                                                dialogMessage = "Lỗi: ${e.message}"
-                                                showDialog = true
-                                            }
+                                            )
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(54.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            backgroundColor = if (isFormValid) Color(0xFF10B981) else Color(0xFF4B5563)
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        elevation = ButtonDefaults.elevation(
-                                            defaultElevation = 4.dp,
-                                            pressedElevation = 8.dp
-                                        ),
-                                        enabled = isFormValid
-                                    ) {
-                                        Text(
-                                            text = "✨ Tạo thẻ",
-                                            color = Color.White,
-                                            fontSize = 16.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -526,56 +392,17 @@ fun CreateCardScreen(navigator: Navigator) {
                 }
             }
         }
-        // Check nếu đang loading → hiện vòng xoay lên toàn màn hình
+
         if (viewModel.state is CreateCardState.Loading) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x99111B1E)), // Màu nền mờ overlay lên toàn màn
+                modifier = Modifier.fillMaxSize().background(Color(0x990F172A)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(
-                        color = Color(0xFF6366F1),
-                        strokeWidth = 5.dp,
-                        modifier = Modifier.size(60.dp)
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text("Đang tạo thẻ, vui lòng chờ...", color = Color.White)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(color = ParkColors.Primary, strokeWidth = 4.dp, modifier = Modifier.size(48.dp))
+                    Text("Đang khởi tạo thẻ, vui lòng chờ...", color = ParkColors.TextPrimary, fontWeight = FontWeight.Medium)
                 }
             }
         }
     }
 }
-
-//@Composable
-//fun FormTextField(
-//    value: String,
-//    onValueChange: (String) -> Unit,
-//    label: String,
-//    modifier: Modifier = Modifier,
-//    isPassword: Boolean = false
-//) {
-//    OutlinedTextField(
-//        value = value,
-//        onValueChange = onValueChange,
-//        label = {
-//            Text(
-//                label,
-//                color = Color(0xFF94A3B8),
-//                fontSize = 14.sp
-//            )
-//        },
-//        modifier = modifier.fillMaxWidth(),
-//        colors = TextFieldDefaults.outlinedTextFieldColors(
-//            textColor = Color(0xFFF1F5F9),
-//            cursorColor = Color(0xFF8B5CF6),
-//            focusedBorderColor = Color(0xFF8B5CF6),
-//            unfocusedBorderColor = Color(0xFF475569),
-//            backgroundColor = Color(0xFF0F172A)
-//        ),
-//        shape = RoundedCornerShape(12.dp),
-//        singleLine = true,
-//        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None
-//    )
-//}

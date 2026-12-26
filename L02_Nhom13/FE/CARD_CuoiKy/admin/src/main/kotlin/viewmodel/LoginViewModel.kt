@@ -32,21 +32,28 @@ class LoginScreenModel(
     var password by mutableStateOf("")
 
     fun login() {
+        if (username.isBlank() || password.isBlank()) {
+            _loginState.value = LoginUiState.Error("Vui lòng nhập đầy đủ tài khoản và mật khẩu")
+            return
+        }
         _loginState.value = LoginUiState.Loading
         screenModelScope.launch(Dispatchers.Default) {
             try {
-                val resp = loginRepository.login(AuthRequest(username, password))
+                val resp = loginRepository.login(AuthRequest(username.trim(), password))
                 if (resp.isSuccessful && resp.body() != null) {
                     val data = resp.body()!!
                     AuthPrefs.saveToken(data.token)
                     _loginState.value = LoginUiState.Success(data.token, data.username, data.role)
-                } else {
+                } else if (resp.code() == 401 || resp.code() == 403) {
                     AuthPrefs.clearToken()
                     _loginState.value = LoginUiState.Error("Sai tài khoản hoặc mật khẩu")
+                } else {
+                    AuthPrefs.clearToken()
+                    _loginState.value = LoginUiState.Error("Máy chủ trả lỗi (${resp.code()}). Vui lòng thử lại!")
                 }
             } catch (e: Exception) {
                 AuthPrefs.clearToken()
-                _loginState.value = LoginUiState.Error("Lỗi kết nối: ${e.message}")
+                _loginState.value = LoginUiState.Error("Không thể kết nối máy chủ. Vui lòng thử lại!")
             }
         }
     }
