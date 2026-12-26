@@ -31,6 +31,12 @@ data class CardStatusResponse(
 )
 
 @Serializable
+data class PinLockedRequest(
+    val message: String? = null,
+    val signature: String? = null
+)
+
+@Serializable
 data class PinChangedRequest(
     val newPin: String,
     val message: String,
@@ -86,8 +92,6 @@ data class PlayGameResponse(
     val balance: Long = 0L
 )
 
-private fun ApplicationCall.hasAdminRole(): Boolean = hasAdminJwt()
-
 private fun ResultRow.toGameDTO() = GameDTO(
     id = this[GamesTable.id].value,
     name = this[GamesTable.name],
@@ -95,11 +99,25 @@ private fun ResultRow.toGameDTO() = GameDTO(
     status = this[GamesTable.status]
 )
 
-/** Helper validate game request. */
+private val VN_ZONE = java.time.ZoneId.of("Asia/Ho_Chi_Minh")
+
+private val MONTHLY_PASS_PRICES = mapOf(
+    1 to 100_000L,
+    3 to 270_000L,
+    6 to 540_000L,
+    12 to 1_000_000L
+)
+
+private fun calculateExpectedGateFee(dt: java.time.ZonedDateTime): Long {
+    val isWeekend = dt.dayOfWeek == java.time.DayOfWeek.SATURDAY || dt.dayOfWeek == java.time.DayOfWeek.SUNDAY
+    if (isWeekend) return 100_000L
+    return if (dt.hour in 6..17) 50_000L else 80_000L
+}
 
 private fun validateGameRequest(req: GameUpsertRequest): String? = when {
     req.name.isBlank() -> "Tên trò chơi không được để trống"
-    req.pricePerTurn <= 0L -> "Giá vé phải là số nguyên > 0"
+    req.name.trim().length > 100 -> "Tên trò chơi tối đa 100 ký tự"
+    req.pricePerTurn !in 1L..50_000_000L -> "Giá vé phải từ 1 đến 50.000.000 đ"
     req.status !in listOf("ACTIVE", "CLOSED") -> "Trạng thái không hợp lệ"
     else -> null
 }
@@ -122,12 +140,19 @@ fun Route.parkRoutes() {
     // 2. Admin Game CRUD
     authenticate("auth-jwt") {
         post("/games") {
-            if (!call.hasAdminRole()) return@post call.respond(HttpStatusCode.Forbidden, "Forbidden")
+            if (!call.hasAdminJwt()) return@post call.respond(HttpStatusCode.Forbidden, "Forbidden")
             val req = call.receive<GameUpsertRequest>()
             validateGameRequest(req)?.let { return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to it)) }
+            val trimmedName = req.name.trim()
+            val duplicate = transaction {
+                GamesTable.select { GamesTable.name eq trimmedName }.count() > 0
+            }
+            if (duplicate) {
+                return@post call.respond(HttpStatusCode.Conflict, mapOf("error" to "Trò chơi '$trimmedName' đã tồn tại"))
+            }
             val newId = transaction {
                 GamesTable.insertAndGetId {
-                    it[name] = req.name
+                    it[name] = trimmedName
                     it[pricePerTurn] = req.pricePerTurn
                     it[status] = req.status
                 }.value
@@ -136,14 +161,21 @@ fun Route.parkRoutes() {
         }
 
         put("/games/{id}") {
-            if (!call.hasAdminRole()) return@put call.respond(HttpStatusCode.Forbidden, "Forbidden")
-            val id = call.parameters["id"]?.toIntOrNull()
+            if (!call.hasAdminJwt()) return@put call.respond(HttpStatusCode.Forbidden, "Forbidden")
+            val id = call.intIdParam()
                 ?: return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid game ID"))
             val req = call.receive<GameUpsertRequest>()
             validateGameRequest(req)?.let { return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to it)) }
+            val trimmedName = req.name.trim()
+            val duplicate = transaction {
+                GamesTable.select { (GamesTable.name eq trimmedName) and (GamesTable.id neq id) }.count() > 0
+            }
+            if (duplicate) {
+                return@put call.respond(HttpStatusCode.Conflict, mapOf("error" to "Trò chơi '$trimmedName' đã tồn tại"))
+            }
             val updated = transaction {
                 GamesTable.update({ GamesTable.id eq id }) {
-                    it[name] = req.name
+                    it[name] = trimmedName
                     it[pricePerTurn] = req.pricePerTurn
                     it[status] = req.status
                 } > 0
@@ -153,8 +185,8 @@ fun Route.parkRoutes() {
         }
 
         delete("/games/{id}") {
-            if (!call.hasAdminRole()) return@delete call.respond(HttpStatusCode.Forbidden, "Forbidden")
-            val id = call.parameters["id"]?.toIntOrNull()
+            if (!call.hasAdminJwt()) return@delete call.respond(HttpStatusCode.Forbidden, "Forbidden")
+            val id = call.intIdParam()
                 ?: return@delete call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid game ID"))
             val deleted = transaction {
                 GamesTable.deleteWhere { GamesTable.id eq id } > 0
@@ -166,7 +198,7 @@ fun Route.parkRoutes() {
 
     // 3. User / Public Card & Park Operations
     get("/cards/{id}/status") {
-        val id = call.parameters["id"]?.toIntOrNull()
+        val id = call.intIdParam()
             ?: return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
         val card = CardDAO.findById(id)
             ?: return@get call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
@@ -186,10 +218,22 @@ fun Route.parkRoutes() {
     }
 
     post("/cards/{id}/pin-locked") {
-        val id = call.parameters["id"]?.toIntOrNull()
+        val id = call.intIdParam()
             ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
-        val card = CardDAO.findById(id)
-            ?: return@post call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
+        val req = runCatching { call.receive<PinLockedRequest>() }.getOrNull()
+        val verified = SignatureUtil.verifySignedCardAction(
+            cardId = id,
+            expectedAction = "pin_locked",
+            msgB64 = req?.message,
+            sigB64 = req?.signature,
+            requireActive = false,
+            minParts = 3,
+            context = "PIN_LOCKED"
+        )
+        if (verified is CardVerifyResult.Fail) {
+            return@post call.respond(verified.status, mapOf("error" to verified.error))
+        }
+        val card = (verified as CardVerifyResult.Ok).card
         if (card.status == "ACTIVE") {
             CardDAO.updateStatus(id, "LOCKED", "Nhập sai PIN quá 3 lần")
         }
@@ -197,15 +241,18 @@ fun Route.parkRoutes() {
     }
 
     post("/cards/{id}/pin-changed") {
-        val id = call.parameters["id"]?.toIntOrNull()
+        val id = call.intIdParam()
             ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
         val req = call.receive<PinChangedRequest>()
+        if (!Regex("^\\d{6}$").matches(req.newPin)) {
+            return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Mã PIN mới phải gồm đúng 6 chữ số"))
+        }
         val verified = SignatureUtil.verifySignedCardAction(
             cardId = id,
             expectedAction = "update_pin",
             msgB64 = req.message,
             sigB64 = req.signature,
-            requireActive = false,
+            requireActive = true,
             minParts = 4,
             context = "PIN_CHANGED"
         )
@@ -237,17 +284,24 @@ fun Route.parkRoutes() {
         val ok = verified as CardVerifyResult.Ok
         val card = ok.card
         val parts = ok.parts
+        val nowVn = java.time.ZonedDateTime.now(VN_ZONE)
         if (req.isMonthlyPass) {
             val exp = card.expiredDate?.take(10)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
-            if (exp == null || java.time.LocalDate.now().isAfter(exp)) {
+            if (exp == null || nowVn.toLocalDate().isAfter(exp)) {
                 return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Vé tháng không còn hạn"))
             }
-        } else if (req.feeCharged <= 0L || parts[2].toLongOrNull() != req.feeCharged) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký vé cổng không hợp lệ"))
+        } else {
+            val allowedFees = setOf(calculateExpectedGateFee(nowVn), calculateExpectedGateFee(nowVn.minusMinutes(2)))
+            if (req.feeCharged !in allowedFees || parts[2].toLongOrNull() != req.feeCharged) {
+                return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Phí vé cổng không hợp lệ hoặc không khớp biểu giá"))
+            }
         }
 
         val outcome = transaction {
             val row = CardTable.select { CardTable.id eq req.cardId }.single()
+            if (row[CardTable.isInside]) {
+                return@transaction Pair(HttpStatusCode.BadRequest, GateActionResponse(false, "Thẻ đang ở trong công viên"))
+            }
             val oldBalance = row[CardTable.balance]
             val fee = if (req.isMonthlyPass) 0L else req.feeCharged
             if (oldBalance < fee) {
@@ -287,57 +341,75 @@ fun Route.parkRoutes() {
             return@post call.respond(verified.status, GateActionResponse(false, verified.error))
         }
 
-        val newBal = transaction {
+        val outcome = transaction {
             val row = CardTable.select { CardTable.id eq req.cardId }.single()
             val bal = row[CardTable.balance]
+            if (!row[CardTable.isInside]) {
+                return@transaction Pair(HttpStatusCode.BadRequest, GateActionResponse(false, "Thẻ chưa vào công viên", bal))
+            }
             CardTable.update({ CardTable.id eq req.cardId }) {
                 it[isInside] = false
             }
             insertCardLog(req.cardId, "GATE_EXIT", "Ra khỏi cổng công viên", 0L, bal)
-            bal
+            Pair(HttpStatusCode.OK, GateActionResponse(true, "Đã ghi nhận ra cổng", bal))
         }
-        call.respond(GateActionResponse(true, "Đã ghi nhận ra cổng", newBal))
+        call.respond(outcome.first, outcome.second)
     }
 
     post("/monthly-pass/buy") {
         val req = call.receive<BuyMonthlyPassRequest>()
+        val expectedPrice = MONTHLY_PASS_PRICES[req.months]
+            ?: return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Gói vé tháng không hợp lệ (1/3/6/12 tháng)"))
+        if (req.amount != expectedPrice) {
+            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Giá gói vé tháng không khớp biểu giá ($expectedPrice đ)"))
+        }
         val verified = SignatureUtil.verifySignedCardAction(
             cardId = req.cardId,
-            expectedAction = "pay",
+            expectedAction = "buy_monthly",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 4,
+            minParts = 5,
             context = "MONTHLY_PASS"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, GateActionResponse(false, verified.error))
         }
         val buyParts = (verified as CardVerifyResult.Ok).parts
-        if (req.amount <= 0L || buyParts[2].toLongOrNull() != req.amount) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký mua vé tháng không hợp lệ"))
+        if (buyParts[2].toLongOrNull() != expectedPrice || buyParts[3] != req.expiredDate) {
+            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Dữ liệu ký mua vé tháng không khớp"))
         }
-        if (runCatching { java.time.LocalDate.parse(req.expiredDate.take(10)) }.isFailure) {
-            return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Ngày hết hạn không hợp lệ"))
-        }
+        val requestedExpiry = runCatching { java.time.LocalDate.parse(req.expiredDate) }.getOrNull()
+            ?: return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Ngày hết hạn không hợp lệ (yyyy-MM-dd)"))
 
         val outcome = transaction {
             val row = CardTable.select { CardTable.id eq req.cardId }.single()
+            val today = java.time.ZonedDateTime.now(VN_ZONE).toLocalDate()
+            val existingExp = row[CardTable.expiredDate]?.take(10)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+            val baseDate = if (existingExp != null && existingExp.isAfter(today)) existingExp else today
+            val expectedExpiry = baseDate.plusMonths(req.months.toLong())
+            if (requestedExpiry != expectedExpiry) {
+                return@transaction Pair(
+                    HttpStatusCode.BadRequest,
+                    GateActionResponse(false, "Hạn mới không khớp (kỳ vọng $expectedExpiry)")
+                )
+            }
+
             val oldBalance = row[CardTable.balance]
-            if (oldBalance < req.amount) {
+            if (oldBalance < expectedPrice) {
                 return@transaction Pair(HttpStatusCode.BadRequest, GateActionResponse(false, "Số dư không đủ mua vé tháng"))
             }
-            val newBalance = oldBalance - req.amount
+            val newBalance = oldBalance - expectedPrice
 
             CardTable.update({ CardTable.id eq req.cardId }) {
                 it[balance] = newBalance
-                it[expiredDate] = req.expiredDate
+                it[expiredDate] = expectedExpiry.toString()
             }
 
             insertCardLog(
                 cardId = req.cardId,
                 actionType = "MONTHLY_PASS",
-                detail = "Mua vé tháng (${req.months} tháng, HSD ${req.expiredDate})",
-                amount = req.amount,
+                detail = "Mua vé tháng (${req.months} tháng, HSD $expectedExpiry)",
+                amount = expectedPrice,
                 balanceAfter = newBalance
             )
 
@@ -347,7 +419,7 @@ fun Route.parkRoutes() {
     }
 
     post("/games/{id}/play") {
-        val gameId = call.parameters["id"]?.toIntOrNull()
+        val gameId = call.intIdParam()
             ?: return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Invalid game ID"))
         val req = call.receive<PlayGameRequest>()
 
@@ -356,15 +428,15 @@ fun Route.parkRoutes() {
             expectedAction = "play",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 4,
+            minParts = 5,
             context = "GAME_PLAY"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, PlayGameResponse(false, verified.error))
         }
         val parts = (verified as CardVerifyResult.Ok).parts
-        if (parts[2].toLongOrNull() != req.amount) {
-            return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Dữ liệu chữ ký không khớp"))
+        if (parts[2].toIntOrNull() != gameId || parts[3].toLongOrNull() != req.amount) {
+            return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Dữ liệu chữ ký trò chơi không khớp"))
         }
 
         val outcome = transaction {
@@ -375,6 +447,9 @@ fun Route.parkRoutes() {
             }
 
             val cardRow = CardTable.select { CardTable.id eq req.cardId }.single()
+            if (!cardRow[CardTable.isInside]) {
+                return@transaction Pair(HttpStatusCode.BadRequest, PlayGameResponse(false, "Vui lòng quẹt thẻ vào cổng trước khi chơi trò chơi"))
+            }
             val oldBalance = cardRow[CardTable.balance]
             val price = gameRow[GamesTable.pricePerTurn]
             if (req.amount != price) {
@@ -403,7 +478,7 @@ fun Route.parkRoutes() {
     }
 
     get("/cards/{id}/history") {
-        val id = call.parameters["id"]?.toIntOrNull()
+        val id = call.intIdParam()
             ?: return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
         val logs = transaction {
             CardLogsTable
@@ -426,7 +501,7 @@ fun Route.parkRoutes() {
 
     authenticate("auth-jwt") {
         get("/admin/stats") {
-            if (!call.hasAdminRole()) return@get call.respond(HttpStatusCode.Forbidden, "Forbidden")
+            if (!call.hasAdminJwt()) return@get call.respond(HttpStatusCode.Forbidden, "Forbidden")
             val stats = transaction {
                 val allCards = CardTable.select { CardTable.publicKey.isNotNull() }.toList()
                 val totalCards = allCards.size

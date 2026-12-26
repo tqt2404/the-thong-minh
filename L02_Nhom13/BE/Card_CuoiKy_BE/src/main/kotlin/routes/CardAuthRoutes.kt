@@ -1,7 +1,6 @@
 package com.example.routes
 
 import com.example.db.*
-import com.example.model.*
 import com.example.security.*
 
 import io.ktor.http.*
@@ -10,7 +9,6 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
-import java.util.Base64
 
 @Serializable
 data class VerifyCardAuthRequest(
@@ -36,11 +34,7 @@ fun Route.cardAuthRoutes() {
                     ?: return@post call.respond(HttpStatusCode.BadRequest, VerifyCardAuthResponse(false, "Invalid card ID"))
 
                 val card = CardDAO.findById(cardIdInt)
-                    ?: return@post call.respond(HttpStatusCode.NotFound, VerifyCardAuthResponse(false, "Card not found"))
-
-                if (card.publicKey == null) {
-                    return@post call.respond(HttpStatusCode.BadRequest, VerifyCardAuthResponse(false, "Card not initialized"))
-                }
+                    ?: return@post call.respond(HttpStatusCode.NotFound, VerifyCardAuthResponse(false, "Thẻ chưa đăng ký trên hệ thống"))
 
                 if (card.status != "ACTIVE") {
                     val reasonMsg = card.lockReason?.takeIf { it.isNotBlank() } ?: "Thẻ đang ở trạng thái ${card.status}"
@@ -50,18 +44,17 @@ fun Route.cardAuthRoutes() {
                     )
                 }
 
-                val messageBytes = Base64.getDecoder().decode(req.message)
-                val signatureBytes = Base64.getDecoder().decode(req.signature)
-
-                val isValid = SignatureUtil.verifyCardSignature(card.publicKey, messageBytes, signatureBytes)
-                if (!isValid) {
-                    return@post call.respond(HttpStatusCode.Unauthorized, VerifyCardAuthResponse(false, "Invalid signature"))
-                }
-
-                val messageStr = String(messageBytes, Charsets.UTF_8)
-                val parts = messageStr.split(":")
-                if (parts.size < 3 || parts[0] != "auth" || parts[1] != req.cardId || !SignatureUtil.isTimestampFresh(parts[2])) {
-                    return@post call.respond(HttpStatusCode.BadRequest, VerifyCardAuthResponse(false, "Invalid message format"))
+                val verified = SignatureUtil.verifySignedCardAction(
+                    cardId = cardIdInt,
+                    expectedAction = "auth",
+                    msgB64 = req.message,
+                    sigB64 = req.signature,
+                    requireActive = true,
+                    minParts = 3,
+                    context = "CARD_AUTH"
+                )
+                if (verified is CardVerifyResult.Fail) {
+                    return@post call.respond(verified.status, VerifyCardAuthResponse(false, verified.error))
                 }
 
                 call.respond(
@@ -72,8 +65,7 @@ fun Route.cardAuthRoutes() {
                     )
                 )
             } catch (e: Exception) {
-                e.printStackTrace()
-                call.respond(HttpStatusCode.InternalServerError, VerifyCardAuthResponse(false, e.message ?: "Unknown error"))
+                call.respond(HttpStatusCode.BadRequest, VerifyCardAuthResponse(false, e.message ?: "Lỗi xác thực thẻ"))
             }
         }
     }

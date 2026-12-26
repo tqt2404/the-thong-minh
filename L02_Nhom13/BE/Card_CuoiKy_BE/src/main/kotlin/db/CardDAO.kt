@@ -30,7 +30,7 @@ object CardDAO {
     }
 
     fun updatePublicKey(id: Int, publicKey: String): Boolean = transaction {
-        CardTable.update({ CardTable.id eq id }) {
+        CardTable.update({ (CardTable.id eq id) and CardTable.publicKey.isNull() }) {
             it[CardTable.publicKey] = publicKey
         } > 0
     }
@@ -51,8 +51,10 @@ object CardDAO {
             rows
         } else {
             val kw = search.trim().lowercase()
+            val idKw = kw.removePrefix("#")
             rows.filter { c ->
-                c.id.toString().contains(kw) ||
+                c.id.toString().contains(idKw) ||
+                    "#${c.id}".contains(kw) ||
                     (c.fullName?.lowercase()?.contains(kw) == true) ||
                     (c.phoneNumber?.lowercase()?.contains(kw) == true)
             }
@@ -66,22 +68,21 @@ object CardDAO {
         expiredDate: String?,
         mustChangePin: Boolean?
     ): Boolean = transaction {
+        if (fullName == null && phoneNumber == null && expiredDate == null && mustChangePin == null) {
+            return@transaction false
+        }
+        val existingRow = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
+        val oldExpired = existingRow[CardTable.expiredDate]
+        val bal = existingRow[CardTable.balance]
+
         val updated = CardTable.update({ CardTable.id eq id }) {
             if (fullName != null) it[CardTable.fullName] = fullName
             if (phoneNumber != null) it[CardTable.phoneNumber] = phoneNumber
             if (expiredDate != null) it[CardTable.expiredDate] = expiredDate
             if (mustChangePin != null) it[CardTable.mustChangePin] = mustChangePin
         } > 0
-        if (updated && !expiredDate.isNullOrBlank() && expiredDate != "-") {
-            val bal = CardTable.select { CardTable.id eq id }.singleOrNull()?.get(CardTable.balance) ?: 0L
-            CardLogsTable.insert {
-                it[cardId] = id
-                it[actionType] = "MONTHLY_PASS"
-                it[detail] = "Admin gia hạn vé tháng đến $expiredDate"
-                it[amount] = 0L
-                it[balanceAfter] = bal
-                it[createdAt] = java.time.LocalDateTime.now()
-            }
+        if (updated && !expiredDate.isNullOrBlank() && expiredDate != "-" && expiredDate != oldExpired) {
+            insertCardLog(id, "MONTHLY_PASS", "Admin gia hạn vé tháng đến $expiredDate", 0L, bal)
         }
         updated
     }
@@ -93,18 +94,34 @@ object CardDAO {
     }
 
     fun updateStatus(id: Int, status: String, lockReason: String?): Boolean = transaction {
-        CardTable.update({ CardTable.id eq id }) {
+        val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
+        val updated = CardTable.update({ CardTable.id eq id }) {
             it[CardTable.status] = status
             it[CardTable.lockReason] = if (status == "ACTIVE") null else lockReason
         } > 0
+        if (updated && existing[CardTable.status] != status) {
+            val action = if (status == "LOCKED") "CARD_LOCK" else "CARD_UNLOCK"
+            val detail = if (status == "LOCKED") {
+                "Khóa thẻ: ${lockReason?.takeIf { it.isNotBlank() } ?: "Quản trị viên khóa"}"
+            } else {
+                "Mở khóa thẻ"
+            }
+            insertCardLog(id, action, detail, 0L, existing[CardTable.balance])
+        }
+        updated
     }
 
     fun unlockPin(id: Int): Boolean = transaction {
-        CardTable.update({ CardTable.id eq id }) {
+        val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
+        val updated = CardTable.update({ CardTable.id eq id }) {
             it[status] = "ACTIVE"
             it[lockReason] = null
             it[mustChangePin] = true
         } > 0
+        if (updated) {
+            insertCardLog(id, "CARD_UNLOCK", "Admin mở khóa & đặt lại PIN mặc định", 0L, existing[CardTable.balance])
+        }
+        updated
     }
 
     fun updateAvatar(id: Int, avatarBase64: String?): Boolean = transaction {
@@ -120,8 +137,13 @@ object CardDAO {
     }
 
     fun markPinChanged(id: Int): Boolean = transaction {
-        CardTable.update({ CardTable.id eq id }) {
+        val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
+        val updated = CardTable.update({ CardTable.id eq id }) {
             it[mustChangePin] = false
         } > 0
+        if (updated) {
+            insertCardLog(id, "PIN_CHANGE", "Khách hàng đổi mã PIN", 0L, existing[CardTable.balance])
+        }
+        updated
     }
 }

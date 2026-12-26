@@ -2,9 +2,6 @@ package com.example.db
 
 import com.example.model.*
 
-import io.ktor.server.application.*
-import io.ktor.server.auth.*
-import io.ktor.server.auth.jwt.*
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.dao.id.IntIdTable
 import org.jetbrains.exposed.sql.Table
@@ -73,9 +70,3 @@ fun insertCardLog(
         it[CardLogsTable.createdAt] = LocalDateTime.now()
     }
 }
-
-fun ApplicationCall.hasAdminJwt(): Boolean =
-    principal<JWTPrincipal>()?.payload?.getClaim("role")?.asString() == "admin"
-
-fun ApplicationCall.intIdParam(name: String = "id"): Int? =
-    parameters[name]?.toIntOrNull()

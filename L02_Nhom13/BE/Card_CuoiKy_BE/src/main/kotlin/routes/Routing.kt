@@ -26,20 +26,7 @@ fun Application.configureRouting() {
             }
         }
 
-        authenticate("auth-jwt") {
-            get("/admin/protected") {
-                val principal = call.principal<JWTPrincipal>()!!
-                val role = principal.payload.getClaim("role").asString()
-                if (role != "admin") {
-                    call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
-                } else {
-                    call.respondText("Xin chào Admin!")
-                }
-            }
-        }
-
         cardRoutes()
-        paymentRoutes()
         updatePinRoutes()
         cardAuthRoutes()
         parkRoutes()
