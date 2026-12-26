@@ -98,9 +98,14 @@ private fun zaloHmacSha256(data: String, key: String): String {
     return mac.doFinal(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
-private val zaloHttpClient = HttpClient(CIO)
+private val zaloHttpClient = HttpClient(CIO) {
+    engine {
+        requestTimeout = 15_000
+    }
+}
 private val zaloJson = Json { ignoreUnknownKeys = true }
 private val vnDateFmt = DateTimeFormatter.ofPattern("yyMMdd")
+private val validOrderIdRegex = Regex("^[0-9A-Za-z_]{1,64}$")
 
 private suspend fun queryZaloPayAndSyncStatus(cfg: ZaloPayConfig, orderId: String): ZaloPayStatusResponse? {
     val existing = transaction {
@@ -146,6 +151,15 @@ private suspend fun queryZaloPayAndSyncStatus(cfg: ZaloPayConfig, orderId: Strin
                 }
                 currentStatus = "PAID"
                 if (zpTransId != null) gatewayTransId = zpTransId
+            } else if (returnCode == 2) {
+                transaction {
+                    PaymentOrdersTable.update({
+                        (PaymentOrdersTable.orderId eq orderId) and (PaymentOrdersTable.status eq "PENDING")
+                    }) {
+                        it[status] = "FAILED"
+                    }
+                }
+                currentStatus = "FAILED"
             }
         } catch (e: Exception) {
             println("[ZALOPAY] QUERY ERROR orderId=$orderId: ${e.message}")
@@ -165,8 +179,8 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
 
     post("/payment/zalopay/create") {
         val req = call.receive<ZaloPayCreateRequest>()
-        if (req.amount < 1000L) {
-            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Số tiền nạp tối thiểu 1.000 đ"))
+        if (req.amount !in 1_000L..50_000_000L) {
+            return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Số tiền nạp phải từ 1.000 đến 50.000.000 đ"))
         }
 
         val verified = SignatureUtil.verifySignedCardAction(
@@ -254,8 +268,8 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
 
     get("/payment/zalopay/return") {
         val orderId = call.request.queryParameters["apptransid"].orEmpty()
-        if (orderId.isBlank()) {
-            return@get call.respondText("Thiếu mã đơn hàng apptransid", status = HttpStatusCode.BadRequest)
+        if (!validOrderIdRegex.matches(orderId)) {
+            return@get call.respondText("Mã đơn hàng apptransid không hợp lệ", status = HttpStatusCode.BadRequest)
         }
         val statusRes = queryZaloPayAndSyncStatus(cfg, orderId)
         val initialStatus = statusRes?.status ?: "NOT_FOUND"
@@ -263,7 +277,8 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
             "COMPLETED" -> listOf("ok", "✓", "Đã nạp tiền vào thẻ thành công!", "Bạn có thể đóng tab này.")
             "PAID" -> listOf("pending", "⏳", "Thanh toán ZaloPay thành công!", "Đang tự động ghi tiền vào thẻ...")
             "PENDING" -> listOf("pending", "⏳", "Đang xác nhận thanh toán ZaloPay...", "Vui lòng giữ tab này mở trong giây lát.")
-            else -> listOf("fail", "✕", "Không tìm thấy hoặc đơn lỗi", "Mã đơn: $orderId")
+            "FAILED" -> listOf("fail", "✕", "Thanh toán ZaloPay thất bại hoặc đã hủy", "Vui lòng thử lại trên ứng dụng.")
+            else -> listOf("fail", "✕", "Không tìm thấy đơn hàng", "Mã đơn: $orderId")
         }
         val template = object {}.javaClass.getResource("/zalopay_return.html")?.readText()
             ?: error("Missing zalopay_return.html resource")
@@ -304,6 +319,9 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
             return@post call.respond(HttpStatusCode.BadRequest, ZaloPayConfirmResponse(false, error = "Mã đơn đã ký không khớp"))
         }
 
+        // Nếu đơn vẫn PENDING, chủ động đồng bộ trạng thái từ ZaloPay trước khi chốt
+        queryZaloPayAndSyncStatus(cfg, req.orderId)
+
         val result = transaction {
             val orderRow = PaymentOrdersTable.select { PaymentOrdersTable.orderId eq req.orderId }.singleOrNull()
                 ?: return@transaction Pair(HttpStatusCode.NotFound, ZaloPayConfirmResponse(false, error = "Không tìm thấy đơn ZaloPay"))
@@ -318,15 +336,22 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
                 return@transaction Pair(HttpStatusCode.BadRequest, ZaloPayConfirmResponse(false, error = "Đơn hàng chưa thanh toán (status=$currentStatus)"))
             }
 
+            // Chốt nguyên tử PAID -> COMPLETED để chống race-condition nạp trùng
+            val updatedRows = PaymentOrdersTable.update({
+                (PaymentOrdersTable.orderId eq req.orderId) and (PaymentOrdersTable.status eq "PAID")
+            }) {
+                it[status] = "COMPLETED"
+            }
+            if (updatedRows == 0) {
+                return@transaction Pair(HttpStatusCode.Conflict, ZaloPayConfirmResponse(false, error = "Đơn hàng này đã được nạp vào thẻ trước đó"))
+            }
+
             val orderAmount = orderRow[PaymentOrdersTable.amount]
             val zpTransId = orderRow[PaymentOrdersTable.gatewayTransId] ?: "N/A"
             val cardRow = CardTable.select { CardTable.id eq req.cardId }.single()
-            val expectedBalance = cardRow[CardTable.balance] + orderAmount
-            val finalBalance = req.newBalance.coerceAtLeast(expectedBalance)
+            // Tính số dư hoàn toàn phía server (không tin req.newBalance từ client)
+            val finalBalance = cardRow[CardTable.balance] + orderAmount
 
-            PaymentOrdersTable.update({ PaymentOrdersTable.orderId eq req.orderId }) {
-                it[status] = "COMPLETED"
-            }
             CardTable.update({ CardTable.id eq req.cardId }) {
                 it[balance] = finalBalance
             }
@@ -338,12 +363,12 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
                 balanceAfter = finalBalance
             )
 
-            val formattedMoney = "%,d".format(req.newBalance).replace(",", ".")
+            val formattedMoney = String.format(java.util.Locale.US, "%,d", finalBalance).replace(",", ".")
             val dataJson = """{"newMoney":"$formattedMoney đ"}"""
             val adminMsg = buildOperationMessage(SignSensitiveOperationRequest(operation = "update_money", data = dataJson))
             val adminSig = signWithBackendKey(adminMsg)
 
-            println("[RSA] ZALOPAY CONFIRM Card #${req.cardId} order=${req.orderId} ZP=$zpTransId SIGNED update_money OK")
+            println("[RSA] ZALOPAY CONFIRM Card #${req.cardId} order=${req.orderId} ZP=$zpTransId balance=$finalBalance SIGNED update_money OK")
             Pair(
                 HttpStatusCode.OK,
                 ZaloPayConfirmResponse(

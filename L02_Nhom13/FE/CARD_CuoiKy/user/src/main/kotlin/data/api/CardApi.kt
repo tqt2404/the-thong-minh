@@ -7,21 +7,6 @@ import io.ktor.http.*
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class VerifyPaymentRequest(
-    val cardId: String,
-    val amount: Long,
-    val newBalance: Long,
-    val message: String,
-    val signature: String
-)
-
-@Serializable
-data class VerifyPaymentResponse(
-    val success: Boolean,
-    val message: String
-)
-
-@Serializable
 data class VerifyUpdatePinRequest(
     val cardId: String,
     val newPin: String,
@@ -60,6 +45,12 @@ data class CardStatusResponse(
     val balance: Long,
     val expiredDate: String? = null,
     val isInside: Boolean
+)
+
+@Serializable
+data class PinLockedRequest(
+    val message: String,
+    val signature: String
 )
 
 @Serializable
@@ -174,11 +165,10 @@ data class ZaloPayConfirmResponse(
 )
 
 interface CardApi {
-    suspend fun verifyPayment(request: VerifyPaymentRequest): VerifyPaymentResponse
     suspend fun verifyUpdatePin(request: VerifyUpdatePinRequest): VerifyUpdatePinResponse
     suspend fun verifyCardAuth(request: VerifyCardAuthRequest): VerifyCardAuthResponse
     suspend fun getCardStatus(cardId: Int): CardStatusResponse
-    suspend fun markPinLocked(cardId: Int)
+    suspend fun markPinLocked(cardId: Int, request: PinLockedRequest)
     suspend fun markPinChanged(cardId: Int, request: PinChangedRequest)
     suspend fun gateEntry(request: GateActionRequest): GateActionResponse
     suspend fun gateExit(request: GateActionRequest): GateActionResponse
@@ -192,13 +182,6 @@ interface CardApi {
 }
 
 class CardApiImpl(private val client: HttpClient, private val baseUrl: String) : CardApi {
-    override suspend fun verifyPayment(request: VerifyPaymentRequest): VerifyPaymentResponse {
-        return client.post("$baseUrl/verify-payment") {
-            contentType(ContentType.Application.Json)
-            setBody(request)
-        }.body()
-    }
-
     override suspend fun verifyUpdatePin(request: VerifyUpdatePinRequest): VerifyUpdatePinResponse {
         return client.post("$baseUrl/verify-update-pin") {
             contentType(ContentType.Application.Json)
@@ -217,14 +200,23 @@ class CardApiImpl(private val client: HttpClient, private val baseUrl: String) :
         return client.get("$baseUrl/cards/$cardId/status").body()
     }
 
-    override suspend fun markPinLocked(cardId: Int) {
-        client.post("$baseUrl/cards/$cardId/pin-locked")
+    override suspend fun markPinLocked(cardId: Int, request: PinLockedRequest) {
+        val resp = client.post("$baseUrl/cards/$cardId/pin-locked") {
+            contentType(ContentType.Application.Json)
+            setBody(request)
+        }
+        if (!resp.status.isSuccess()) {
+            throw Exception("Không thể đồng bộ trạng thái khóa thẻ (${resp.status.value})")
+        }
     }
 
     override suspend fun markPinChanged(cardId: Int, request: PinChangedRequest) {
-        client.post("$baseUrl/cards/$cardId/pin-changed") {
+        val resp = client.post("$baseUrl/cards/$cardId/pin-changed") {
             contentType(ContentType.Application.Json)
             setBody(request)
+        }
+        if (!resp.status.isSuccess()) {
+            throw Exception("Không thể cập nhật trạng thái đổi PIN lên máy chủ (${resp.status.value})")
         }
     }
 

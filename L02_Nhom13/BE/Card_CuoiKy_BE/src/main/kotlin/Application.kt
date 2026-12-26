@@ -31,7 +31,6 @@ fun Application.module() {
     configureHTTP()
     configureSerialization()
     configureJwtAuth()
-    configureSecurity()
     configureMonitoring()
     configureRouting()
 }

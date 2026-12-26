@@ -25,10 +25,16 @@
   </div>
   <script>
     const orderId = "{{ORDER_ID}}";
+    let failCount = 0;
     async function poll() {
       try {
         const res = await fetch('/payment/zalopay/status/' + encodeURIComponent(orderId));
-        if (!res.ok) return;
+        if (!res.ok) {
+          failCount++;
+          if (res.status === 404 || failCount >= 3) clearInterval(timer);
+          return;
+        }
+        failCount = 0;
         const data = await res.json();
         const icon = document.getElementById('icon');
         const title = document.getElementById('title');

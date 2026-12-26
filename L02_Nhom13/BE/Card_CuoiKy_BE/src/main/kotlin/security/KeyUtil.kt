@@ -34,3 +34,11 @@ object KeyUtil {
         return KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(bytes))
     }
 }
+
+fun signWithBackendKey(message: ByteArray): ByteArray {
+    val privateKey = KeyUtil.getPrivateKey()
+    val signature = Signature.getInstance("SHA1withRSA")
+    signature.initSign(privateKey)
+    signature.update(message)
+    return signature.sign()
+}

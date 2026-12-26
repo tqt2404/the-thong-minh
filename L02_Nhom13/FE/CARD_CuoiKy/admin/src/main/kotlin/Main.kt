@@ -6,10 +6,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.Icon
@@ -40,7 +42,6 @@ import viewmodel.LoginScreenModel
 
 sealed class Screen {
     object Login : Screen()
-    object ConnectCard : Screen()
     object FeatureMenu : Screen()
     object CardList : Screen()
     object ManageGames : Screen()
@@ -79,7 +80,6 @@ fun App() {
         ) { screen ->
             when (screen) {
                 Screen.Login -> LoginScreen(loginScreenModel, navigator)
-                Screen.ConnectCard -> ConnectCardScreen(navigator)
                 Screen.FeatureMenu,
                 Screen.CardList,
                 Screen.ManageGames,
@@ -93,7 +93,12 @@ fun App() {
                 Screen.Dashboard -> AdminWorkspaceShell(
                     currentScreen = if (screen == Screen.FeatureMenu) Screen.CardList else screen,
                     navigator = navigator,
-                    cardRepository = cardRepository
+                    cardRepository = cardRepository,
+                    onLogout = {
+                        CardManager.disconnect()
+                        loginScreenModel.logout()
+                        navigator.navigateTo(Screen.Login)
+                    }
                 )
             }
         }
@@ -104,7 +109,8 @@ fun App() {
 private fun AdminWorkspaceShell(
     currentScreen: Screen,
     navigator: Navigator,
-    cardRepository: data.repository.CardRepository
+    cardRepository: data.repository.CardRepository,
+    onLogout: () -> Unit
 ) {
     val isCardRequiredScreen = currentScreen !in listOf(Screen.CardList, Screen.ManageGames, Screen.Stats)
     val isCardConnected = CardManager.isConnectedState && CardManager.activeCard != null
@@ -144,14 +150,13 @@ private fun AdminWorkspaceShell(
     }
 
     Row(modifier = Modifier.fillMaxSize().background(ParkColors.Background)) {
+        val menuScrollState = rememberScrollState()
         Column(
             modifier = Modifier.width(268.dp).fillMaxHeight().background(ParkColors.Surface)
                 .border(1.dp, ParkColors.Border).padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            // Phần đầu cố định: Logo + Trạng thái thẻ
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(ParkColors.Primary),
@@ -191,48 +196,77 @@ private fun AdminWorkspaceShell(
                 }
 
                 Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
+            }
 
-                Text("QUẢN TRỊ HỆ THỐNG", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    SidebarNavItem("Danh sách thẻ", Icons.Rounded.CreditScore, currentScreen == Screen.CardList) { navigator.navigateTo(Screen.CardList) }
-                    SidebarNavItem("Quản lý trò chơi", Icons.Rounded.Attractions, currentScreen == Screen.ManageGames) { navigator.navigateTo(Screen.ManageGames) }
-                    SidebarNavItem("Thống kê", Icons.Rounded.BarChart, currentScreen == Screen.Stats) { navigator.navigateTo(Screen.Stats) }
+            Spacer(Modifier.height(8.dp))
+
+            // Phần menu ở giữa cuộn được + có thanh cuộn dọc hiển thị rõ
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(menuScrollState)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("QUẢN TRỊ HỆ THỐNG", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SidebarNavItem("Danh sách thẻ", Icons.Rounded.CreditScore, currentScreen == Screen.CardList) { navigator.navigateTo(Screen.CardList) }
+                        SidebarNavItem("Quản lý trò chơi", Icons.Rounded.Attractions, currentScreen == Screen.ManageGames) { navigator.navigateTo(Screen.ManageGames) }
+                        SidebarNavItem("Thống kê", Icons.Rounded.BarChart, currentScreen == Screen.Stats) { navigator.navigateTo(Screen.Stats) }
+                    }
+
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
+
+                    Text("QUẢN LÝ THẺ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
+                        SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
+                        SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.ManageCard) { navigator.navigateTo(Screen.ManageCard) }
+                        SidebarNavItem("Nạp tiền tại quầy", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.DepositMoney) { navigator.navigateTo(Screen.DepositMoney) }
+                        SidebarNavItem("Gia hạn vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.UpdateExpired) { navigator.navigateTo(Screen.UpdateExpired) }
+                        SidebarNavItem("Đổi PIN (Quản trị)", Icons.Rounded.Password, currentScreen == Screen.UpdatePin) { navigator.navigateTo(Screen.UpdatePin) }
+                        SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.Dashboard) { navigator.navigateTo(Screen.Dashboard) }
+                    }
                 }
 
-                Box(Modifier.fillMaxWidth().height(1.dp).background(ParkColors.Border))
-
-                Text("QUẢN LÝ THẺ", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextSecondary)
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
-                    SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
-                    SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.ManageCard) { navigator.navigateTo(Screen.ManageCard) }
-                    SidebarNavItem("Nạp tiền tại quầy", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.DepositMoney) { navigator.navigateTo(Screen.DepositMoney) }
-                    SidebarNavItem("Gia hạn vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.UpdateExpired) { navigator.navigateTo(Screen.UpdateExpired) }
-                    SidebarNavItem("Đổi PIN (Quản trị)", Icons.Rounded.Password, currentScreen == Screen.UpdatePin) { navigator.navigateTo(Screen.UpdatePin) }
-                    SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.Dashboard) { navigator.navigateTo(Screen.Dashboard) }
-                }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(menuScrollState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    style = darkScrollbarStyle()
+                )
             }
 
             Spacer(Modifier.height(10.dp))
 
-            if (isCardConnected) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isCardConnected) {
+                    SecondaryButton(
+                        text = "Ngắt kết nối thẻ",
+                        onClick = {
+                            CardManager.disconnect()
+                            navigator.navigateTo(Screen.CardList)
+                        },
+                        leadingIcon = Icons.Rounded.LinkOff,
+                        textColor = ParkColors.Error,
+                        borderColor = ParkColors.ErrorBorder,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    PrimaryButton(
+                        text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ",
+                        onClick = { connectCardInline() },
+                        enabled = !isConnecting,
+                        isLoading = isConnecting,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 SecondaryButton(
-                    text = "Ngắt kết nối thẻ",
-                    onClick = {
-                        CardManager.disconnect()
-                        navigator.navigateTo(Screen.CardList)
-                    },
-                    leadingIcon = Icons.Rounded.LinkOff,
-                    textColor = ParkColors.Error,
-                    borderColor = ParkColors.ErrorBorder,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                PrimaryButton(
-                    text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ",
-                    onClick = { connectCardInline() },
-                    enabled = !isConnecting,
-                    isLoading = isConnecting,
+                    text = "Đăng xuất",
+                    onClick = onLogout,
+                    leadingIcon = Icons.Rounded.Logout,
+                    textColor = ParkColors.TextSecondary,
+                    borderColor = ParkColors.Border,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -245,7 +279,7 @@ private fun AdminWorkspaceShell(
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Icon(Icons.Rounded.Contactless, null, tint = ParkColors.Primary, modifier = Modifier.size(48.dp))
                             Text("Chưa kết nối thẻ trên đầu đọc", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
-                            Text("Đặt thẻ lên đầu đọc PC/SC và nhấn Kết nối thẻ ngay tại đây.", fontSize = 13.sp, color = ParkColors.TextSecondary)
+                            Text("Đặt thẻ lên đầu đọc và nhấn Kết nối thẻ ngay tại đây.", fontSize = 13.sp, color = ParkColors.TextSecondary)
                             StatusBanner(connectError, isError = true)
                             PrimaryButton(
                                 text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ ngay",

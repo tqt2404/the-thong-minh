@@ -5,7 +5,7 @@
 <CLASS name="Avatar"/>
 <CLASS name="PBKDF2"/>
 <CLASS name="PIN"/>
-<APPLET aid="11 22 33 44 55 00" instanceaid="" parameter="" authority="" privileges="" index="-3064" name="parkcard"/>
+<APPLET aid="11 22 33 44 55 00" instanceaid="" parameter="" authority="" privileges="" index="-3064" name="ParkCard"/>
 </PKG>
 <Libs/>
 </USER>

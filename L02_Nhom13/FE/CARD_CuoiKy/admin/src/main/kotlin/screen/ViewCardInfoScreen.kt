@@ -2,26 +2,33 @@ package screen
 
 import Navigator
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import utils.CardManager
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import javax.smartcardio.CommandAPDU
-import org.jetbrains.skia.Image as SkiaImage
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.unit.sp
 import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Image as SkiaImage
+import ui.*
 import util.formatVnAmount
+import utils.CardManager
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import javax.smartcardio.CommandAPDU
 
 @Composable
 fun ViewCardInfoScreen(navigator: Navigator) {
@@ -29,14 +36,13 @@ fun ViewCardInfoScreen(navigator: Navigator) {
     var errorText by remember { mutableStateOf<String?>(null) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }
 
-    // Các trường thông tin
     var idCard by remember { mutableStateOf("Chưa có dữ liệu") }
     var fullName by remember { mutableStateOf("Chưa có dữ liệu") }
     var dob by remember { mutableStateOf("Chưa có dữ liệu") }
     var address by remember { mutableStateOf("Chưa có dữ liệu") }
     var phone by remember { mutableStateOf("Chưa có dữ liệu") }
-    var balance by remember { mutableStateOf("0 VNĐ") }
-    var expired by remember { mutableStateOf("Chưa có dữ liệu") }
+    var balance by remember { mutableStateOf("0") }
+    var expired by remember { mutableStateOf("Chưa đăng ký") }
     var avatarImage by remember { mutableStateOf<ImageBitmap?>(null) }
 
     val scope = rememberCoroutineScope()
@@ -47,148 +53,124 @@ fun ViewCardInfoScreen(navigator: Navigator) {
         while (pos < data.size) {
             val len = data[pos].toInt() and 0xFF
             if (len == 0 || pos + 1 + len > data.size) break
-
-            // --- ĐOẠN ĐÃ SỬA ---
             val value = data.copyOfRange(pos + 1, pos + 1 + len)
                 .toString(Charsets.UTF_8)
-                .replace("\u0000", "") // Quan trọng: Xóa ký tự Null byte
-                .trim()                // Xóa khoảng trắng thừa
-            // -------------------
-
+                .replace("\u0000", "")
+                .trim()
             fields.add(value)
             pos += 1 + len
         }
-
         val keys = listOf("idCard", "fullName", "dob", "address", "phone", "balance", "expired")
-
-        // Xử lý trường hợp số lượng field đọc được ít hơn key (để tránh lỗi crash nếu thẻ chưa đủ thông tin)
         val safeFields = if (fields.size >= keys.size) fields else fields + List(keys.size - fields.size) { "" }
-
         return keys.zip(safeFields).toMap()
     }
 
-
-    suspend fun loadAvatar(): ImageBitmap? {
-        val card = CardManager.activeCard ?: return null
-        val apdu = CommandAPDU(0x00, 0x11, 0x00, 0x00)
-        val resp = withContext(Dispatchers.IO) {
-            card.basicChannel.transmit(apdu)
-        }
-
-        println("=== AVATAR DEBUG ===")
-        println("SW: ${resp.sw.toString(16)}")
-        println("Size: ${resp.data.size}")
-        println("First 30 bytes: ${resp.data.take(30).joinToString(" ") { "%02X".format(it) }}")
-        println("Last 30 bytes: ${resp.data.takeLast(30).joinToString(" ") { "%02X".format(it) }}")
-
-        if (resp.sw != 0x9000 || resp.data.isEmpty()) return null
-
-        // Kiểm tra JPEG end marker (FF D9)
-        if (resp.data.size >= 2) {
-            val lastTwo = resp.data.takeLast(2)
-            if (lastTwo[0] == 0xFF.toByte() && lastTwo[1] == 0xD9.toByte()) {
-                println(" JPEG end marker found")
-            } else {
-                println(" JPEG end marker NOT found, last 2 bytes: ${lastTwo.joinToString(" ") { "%02X".format(it) }}")
-            }
-        }
-
-        // Kiểm tra header
-        if (resp.data[0] == 0xFF.toByte() &&
-            resp.data[1] == 0xD8.toByte() &&
-            resp.data[2] == 0xFF.toByte()) {
-            println(" JPEG header detected")
-        }
-
-        return try {
-            val skiaImg = SkiaImage.makeFromEncoded(resp.data)
-            Bitmap.makeFromImage(skiaImg).asImageBitmap()
-        } catch (e: Exception) {
-            println(" Decode failed: ${e.message}")
-            e.printStackTrace()
-            null
-        }
+    fun formatExpiryDisplay(raw: String?): String {
+        val clean = raw?.replace("\u0000", "")?.trim().orEmpty()
+        if (clean.isBlank() || clean == "-" || clean == "0") return "Chưa đăng ký"
+        return runCatching {
+            val d = LocalDate.parse(clean.take(10))
+            val vn = d.format(DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+            if (LocalDate.now().isAfter(d)) "$vn (Đã hết hạn)" else "$vn (Còn hạn)"
+        }.getOrDefault(clean)
     }
 
-    LaunchedEffect(Unit) {
+    suspend fun loadCardData() {
         isLoading = true
         errorText = null
         noInfoOnCard = null
-        scope.launch {
-            try {
-                val card = CardManager.activeCard
-                if (card == null) {
-                    errorText = "Không kết nối được tới thẻ"
-                } else {
-                    // Gửi lệnh GET_INFO (INS=0x05)
-                    val apdu = CommandAPDU(0x00, 0x05, 0x00, 0x00)
-                    val resp = withContext(Dispatchers.IO) {
-                        card.basicChannel.transmit(apdu)
-                    }
-
-                    if (resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }) {
-                        noInfoOnCard = true
-                    } else {
-                        noInfoOnCard = false
-                        val cardInfo = parseCardInfo(resp.data)
-                        idCard = cardInfo["idCard"] ?: "Chưa có dữ liệu"
-                        fullName = cardInfo["fullName"] ?: "Chưa có dữ liệu"
-                        dob = cardInfo["dob"] ?: "Chưa có dữ liệu"
-                        address = cardInfo["address"] ?: "Chưa có dữ liệu"
-                        phone = cardInfo["phone"] ?: "Chưa có dữ liệu"
-                        balance = cardInfo["balance"]?.let { "$it VNĐ" } ?: "0 VNĐ"
-                        expired = cardInfo["expired"] ?: "Chưa có dữ liệu"
-
-                        // Đọc thêm ảnh đại diện
-                        avatarImage = loadAvatar()
-                    }
-                }
-            } catch (e: Exception) {
-                errorText = "Lỗi đọc thẻ: ${e.message}"
-            } finally {
-                isLoading = false
+        try {
+            val card = CardManager.activeCard ?: run {
+                errorText = "Không kết nối được tới thẻ"
+                return
             }
+            val (infoResp, avatarResp) = withContext(Dispatchers.IO) {
+                val r1 = card.basicChannel.transmit(CommandAPDU(0x00, 0x05, 0x00, 0x00))
+                val r2 = if (r1.sw == 0x9000 && r1.data.any { it != 0.toByte() }) {
+                    card.basicChannel.transmit(CommandAPDU(0x00, 0x11, 0x00, 0x00))
+                } else null
+                Pair(r1, r2)
+            }
+            if (infoResp.sw != 0x9000 || infoResp.data.all { it == 0.toByte() }) {
+                noInfoOnCard = true
+            } else {
+                noInfoOnCard = false
+                val cardInfo = parseCardInfo(infoResp.data)
+                idCard = cardInfo["idCard"].orEmpty().ifBlank { "Chưa có dữ liệu" }
+                fullName = cardInfo["fullName"].orEmpty().ifBlank { "Chưa có dữ liệu" }
+                dob = cardInfo["dob"].orEmpty().ifBlank { "Chưa có dữ liệu" }
+                address = cardInfo["address"].orEmpty().ifBlank { "Chưa có dữ liệu" }
+                phone = cardInfo["phone"].orEmpty().ifBlank { "Chưa có dữ liệu" }
+                balance = cardInfo["balance"].orEmpty().ifBlank { "0" }
+                expired = formatExpiryDisplay(cardInfo["expired"])
+
+                avatarImage = if (avatarResp != null && avatarResp.sw == 0x9000 && avatarResp.data.isNotEmpty()) {
+                    runCatching {
+                        val skiaImg = SkiaImage.makeFromEncoded(avatarResp.data)
+                        Bitmap.makeFromImage(skiaImg).asImageBitmap()
+                    }.getOrNull()
+                } else null
+            }
+        } catch (e: Exception) {
+            errorText = "Lỗi đọc thẻ: ${CardManager.formatCardError(e)}"
+        } finally {
+            isLoading = false
         }
     }
 
-    FeatureScreenTemplate(
-        title = "Thông tin thẻ",
-        description = "Thông tin chủ thẻ, số dư và hạn vé tháng",
-        onBack = { navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = ui.ParkColors.Primary,
-        content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                when {
-                    isLoading -> CircularProgressIndicator(color = ui.ParkColors.Primary)
-                    errorText != null -> ui.StatusBanner(errorText, isError = true)
-                    noInfoOnCard == true -> ui.StatusBanner("Thẻ chưa có thông tin", isWarning = true)
-                    else -> ui.AppCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            if (avatarImage != null) {
-                                Image(
-                                    bitmap = avatarImage!!,
-                                    contentDescription = "Ảnh đại diện",
-                                    modifier = Modifier
-                                        .size(110.dp)
-                                        .clip(RoundedCornerShape(55.dp))
-                                )
+    LaunchedEffect(Unit) { loadCardData() }
+
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                SectionHeader(title = "Thông tin thẻ", subtitle = "Thông tin chủ thẻ, số dư và hạn vé tháng đang lưu trên chip")
+            }
+            SecondaryButton(
+                text = if (isLoading) "Đang đọc..." else "Đọc lại",
+                enabled = !isLoading,
+                leadingIcon = Icons.Rounded.Refresh,
+                onClick = { scope.launch { loadCardData() } }
+            )
+        }
+
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            when {
+                isLoading -> CircularProgressIndicator(color = ParkColors.Primary)
+                errorText != null -> StatusBanner(errorText, isError = true)
+                noInfoOnCard == true -> StatusBanner("Thẻ chưa có thông tin", isWarning = true)
+                else -> AppCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (avatarImage != null) {
+                            Image(
+                                bitmap = avatarImage!!,
+                                contentDescription = "Ảnh đại diện",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(110.dp).clip(CircleShape).border(2.dp, ParkColors.Primary, CircleShape)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier.size(110.dp).clip(CircleShape).background(ParkColors.PrimarySoft)
+                                    .border(1.5.dp, ParkColors.PrimaryBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Person, null, tint = ParkColors.Primary, modifier = Modifier.size(48.dp))
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            ui.InfoRow("Số CCCD", idCard)
-                            ui.InfoRow("Họ và tên", fullName)
-                            ui.InfoRow("Ngày sinh", dob)
-                            ui.InfoRow("Địa chỉ", address)
-                            ui.InfoRow("Số điện thoại", phone)
-                            ui.InfoRow("Số dư", formatVnAmount(balance), valueColor = ui.ParkColors.PrimaryDark)
-                            ui.InfoRow("Hạn vé tháng", expired, showDivider = false)
                         }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        InfoRow("Số CCCD", idCard)
+                        InfoRow("Họ và tên", fullName)
+                        InfoRow("Ngày sinh", dob)
+                        InfoRow("Địa chỉ", address)
+                        InfoRow("Số điện thoại", phone)
+                        InfoRow("Số dư", formatVnAmount(balance), valueColor = ParkColors.Primary)
+                        InfoRow("Hạn vé tháng", expired, showDivider = false)
                     }
                 }
             }
         }
-    )
+    }
 }
-

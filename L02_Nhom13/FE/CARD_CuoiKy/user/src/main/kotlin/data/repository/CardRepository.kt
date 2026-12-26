@@ -3,16 +3,6 @@ package data.repository
 import data.api.*
 
 class CardRepository(private val api: CardApi) {
-    suspend fun verifyPayment(
-        cardId: String,
-        amount: Long,
-        newBalance: Long,
-        message: String,
-        signature: String
-    ): VerifyPaymentResponse = api.verifyPayment(
-        VerifyPaymentRequest(cardId, amount, newBalance, message, signature)
-    )
-
     suspend fun verifyUpdatePin(
         cardId: String,
         newPin: String,
@@ -34,8 +24,8 @@ class CardRepository(private val api: CardApi) {
         api.getCardStatus(cardId)
     }
 
-    suspend fun markPinLocked(cardId: Int) = runCatching {
-        api.markPinLocked(cardId)
+    suspend fun markPinLocked(cardId: Int, message: String, signature: String) = runCatching {
+        api.markPinLocked(cardId, PinLockedRequest(message, signature))
     }
 
     suspend fun markPinChanged(cardId: Int, newPin: String, message: String, signature: String) = runCatching {

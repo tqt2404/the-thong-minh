@@ -70,13 +70,11 @@ data class TopupCardResponse(
     val balance: Long
 )
 
-private fun ApplicationCall.isAdminRole(): Boolean = hasAdminJwt()
-
 fun Route.cardRoutes() {
     authenticate("auth-jwt") {
 
         get("/backend-public-key") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@get call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
             val pubKey = KeyUtil.getPublicKey() as RSAPublicKey
@@ -89,7 +87,7 @@ fun Route.cardRoutes() {
         }
 
         get("/cards") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@get call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
             val search = call.request.queryParameters["search"]
@@ -99,7 +97,7 @@ fun Route.cardRoutes() {
         }
 
         post("/cards") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
             val id = CardDAO.createCard()
@@ -107,39 +105,48 @@ fun Route.cardRoutes() {
         }
 
         put("/cards") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@put call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
             val request = call.receive<UpdatePublicKeyRequest>()
+            if (request.publicKey.isBlank() || request.publicKey.length % 2 != 0 ||
+                !Regex("^[0-9A-Fa-f]+$").matches(request.publicKey)
+            ) {
+                return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Public key không hợp lệ"))
+            }
             val updated = CardDAO.updatePublicKey(request.id, request.publicKey)
             if (updated) {
                 call.respond(HttpStatusCode.OK, mapOf("success" to true))
             } else {
-                call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
+                call.respond(HttpStatusCode.Conflict, mapOf("error" to "Thẻ không tồn tại hoặc đã được khởi tạo trước đó"))
             }
         }
 
         put("/cards/{id}/profile") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@put call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val req = call.receive<UpdateCardProfileRequest>()
-            if (req.fullName != null && req.fullName.isBlank()) {
-                return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Họ tên không được để trống"))
+            if (req.fullName == null && req.phoneNumber == null && req.expiredDate == null && req.mustChangePin == null) {
+                return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Không có trường nào cần cập nhật"))
+            }
+            if (req.fullName != null && (req.fullName.isBlank() || req.fullName.trim().length > 100)) {
+                return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Họ tên không hợp lệ (1–100 ký tự)"))
             }
             if (req.phoneNumber != null && !Regex("^(03|05|07|08|09)\\d{8}$").matches(req.phoneNumber)) {
                 return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Số điện thoại không hợp lệ (10 số, đầu 03/05/07/08/09)"))
             }
-            if (req.expiredDate != null && req.expiredDate != "-" &&
-                runCatching { java.time.LocalDate.parse(req.expiredDate.take(10)) }.isFailure
-            ) {
-                return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Ngày hết hạn không hợp lệ (yyyy-MM-dd)"))
+            if (req.expiredDate != null && req.expiredDate != "-") {
+                val parsed = runCatching { java.time.LocalDate.parse(req.expiredDate) }.getOrNull()
+                if (parsed == null) {
+                    return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Ngày hết hạn không hợp lệ (yyyy-MM-dd)"))
+                }
             }
             val ok = CardDAO.updateProfile(
                 id = id,
-                fullName = req.fullName,
+                fullName = req.fullName?.trim(),
                 phoneNumber = req.phoneNumber,
                 expiredDate = req.expiredDate,
                 mustChangePin = req.mustChangePin
@@ -149,10 +156,10 @@ fun Route.cardRoutes() {
         }
 
         put("/cards/{id}/avatar") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@put call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val req = call.receive<UpdateAvatarRequest>()
             val raw = runCatching { Base64.getDecoder().decode(req.avatarBase64) }.getOrNull()
@@ -164,19 +171,19 @@ fun Route.cardRoutes() {
         }
 
         get("/cards/{id}/avatar") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@get call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@get call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             call.respond(AvatarResponse(CardDAO.getAvatar(id)))
         }
 
         delete("/cards/{id}") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@delete call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@delete call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val deleted = CardDAO.deleteDraftCard(id)
             if (deleted) call.respond(mapOf("success" to true))
@@ -184,10 +191,10 @@ fun Route.cardRoutes() {
         }
 
         put("/cards/{id}/status") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@put call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val req = call.receive<UpdateCardStatusRequest>()
             if (req.status !in listOf("ACTIVE", "LOCKED")) {
@@ -199,10 +206,10 @@ fun Route.cardRoutes() {
         }
 
         post("/cards/{id}/unlock-pin") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val ok = CardDAO.unlockPin(id)
             if (ok) call.respond(mapOf("success" to true))
@@ -210,21 +217,21 @@ fun Route.cardRoutes() {
         }
 
         post("/cards/{id}/topup") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = call.parameters["id"]?.toIntOrNull()
+            val id = call.intIdParam()
                 ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
             val req = call.receive<TopupCardRequest>()
-            if (req.amount <= 0L) {
-                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Amount must be > 0"))
+            if (req.amount !in 1L..50_000_000L) {
+                return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Số tiền nạp phải từ 1 đến 50.000.000 đ"))
             }
             val verified = SignatureUtil.verifySignedCardAction(
                 cardId = id,
                 expectedAction = "topup",
                 msgB64 = req.message,
                 sigB64 = req.signature,
-                requireActive = false,
+                requireActive = true,
                 minParts = 4,
                 context = "TOPUP"
             )
@@ -257,26 +264,67 @@ fun Route.cardRoutes() {
         }
 
         post("/sign-sensitive") {
-            if (!call.isAdminRole()) {
+            if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
             val req = call.receive<SignSensitiveOperationRequest>()
-            if (req.operation == "update_money") {
-                val cardId = req.cardId
-                    ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
-                val verified = SignatureUtil.verifySignedCardAction(
-                    cardId = cardId,
-                    expectedAction = "topup",
-                    msgB64 = req.cardMessage,
-                    sigB64 = req.cardSignature,
-                    requireActive = false,
-                    minParts = 4,
-                    context = "SIGN-SENSITIVE update_money"
-                )
-                if (verified is CardVerifyResult.Fail) {
-                    return@post call.respond(verified.status, mapOf("error" to verified.error))
+            when (req.operation) {
+                "update_money" -> {
+                    val cardId = req.cardId
+                        ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
+                    val verified = SignatureUtil.verifySignedCardAction(
+                        cardId = cardId,
+                        expectedAction = "topup",
+                        msgB64 = req.cardMessage,
+                        sigB64 = req.cardSignature,
+                        requireActive = true,
+                        minParts = 4,
+                        context = "SIGN-SENSITIVE update_money"
+                    )
+                    if (verified is CardVerifyResult.Fail) {
+                        return@post call.respond(verified.status, mapOf("error" to verified.error))
+                    }
+                    val parts = (verified as CardVerifyResult.Ok).parts
+                    val signedAmount = parts[2].toLongOrNull()
+                    if (signedAmount == null || signedAmount !in 1L..50_000_000L) {
+                        return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Số tiền đã ký không hợp lệ"))
+                    }
+                    println("[RSA] SIGN-SENSITIVE update_money VERIFIED for card #$cardId (+$signedAmount VND)")
                 }
-                println("[RSA] SIGN-SENSITIVE update_money VERIFIED for card #$cardId")
+                "update_expired" -> {
+                    val cardId = req.cardId
+                        ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
+                    val verified = SignatureUtil.verifySignedCardAction(
+                        cardId = cardId,
+                        expectedAction = "update_expired",
+                        msgB64 = req.cardMessage,
+                        sigB64 = req.cardSignature,
+                        requireActive = true,
+                        minParts = 4,
+                        context = "SIGN-SENSITIVE update_expired"
+                    )
+                    if (verified is CardVerifyResult.Fail) {
+                        return@post call.respond(verified.status, mapOf("error" to verified.error))
+                    }
+                    println("[RSA] SIGN-SENSITIVE update_expired VERIFIED for card #$cardId")
+                }
+                "update_info" -> {
+                    val cardId = req.cardId
+                        ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
+                    val verified = SignatureUtil.verifySignedCardAction(
+                        cardId = cardId,
+                        expectedAction = "update_info",
+                        msgB64 = req.cardMessage,
+                        sigB64 = req.cardSignature,
+                        requireActive = true,
+                        minParts = 3,
+                        context = "SIGN-SENSITIVE update_info"
+                    )
+                    if (verified is CardVerifyResult.Fail) {
+                        return@post call.respond(verified.status, mapOf("error" to verified.error))
+                    }
+                    println("[RSA] SIGN-SENSITIVE update_info VERIFIED for card #$cardId")
+                }
             }
             val message = buildOperationMessage(req)
             val sigBytes = signWithBackendKey(message)
@@ -296,12 +344,4 @@ fun buildOperationMessage(req: SignSensitiveOperationRequest): ByteArray {
     val operationBytes = req.operation.toByteArray(Charsets.UTF_8)
     val dataBytes = req.data.toByteArray(Charsets.UTF_8)
     return operationBytes + dataBytes + byteArrayOf(role)
-}
-
-fun signWithBackendKey(message: ByteArray): ByteArray {
-    val privateKey = KeyUtil.getPrivateKey()
-    val signature = Signature.getInstance("SHA1withRSA")
-    signature.initSign(privateKey)
-    signature.update(message)
-    return signature.sign()
 }

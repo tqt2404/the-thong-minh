@@ -31,7 +31,21 @@ class CreateCardViewModel(
             var chipInitialized = false
             try {
                 if (!CardManager.isCardEmpty()) {
-                    throw Exception("Thẻ hiện tại không phải phôi trắng! Vui lòng dùng thẻ mới hoặc reset simulator.")
+                    throw Exception("Thẻ hiện tại đã có dữ liệu! Vui lòng sử dụng phôi thẻ trắng.")
+                }
+
+                // Kiểm tra giới hạn từng trường (<= 32 bytes UTF-8 trên chip) trước khi tạo draft DB
+                val oversized = screen.findOversizedField(
+                    listOf(
+                        "Số CCCD" to cardInfo.idCard,
+                        "Họ và tên" to cardInfo.fullName,
+                        "Ngày sinh" to cardInfo.dateOfBirth,
+                        "Địa chỉ" to cardInfo.address,
+                        "Số điện thoại" to cardInfo.phoneNumber
+                    )
+                )
+                if (oversized != null) {
+                    throw IllegalArgumentException("Trường '$oversized' quá dài so với dung lượng lưu trữ của thẻ!")
                 }
 
                 // 1. Lấy Backend Public Key
@@ -69,7 +83,7 @@ class CreateCardViewModel(
                 if (cardInfo.avatarBytes.isNotEmpty()) {
                     CardManager.updateAvatarOnCard(cardInfo.avatarBytes)
                     val b64 = Base64.getEncoder().encodeToString(cardInfo.avatarBytes)
-                    cardRepository.updateAvatar(cardId, b64)
+                    cardRepository.updateAvatar(cardId, b64).getOrThrow()
                 }
 
                 state = CreateCardState.Success(cardId)
@@ -77,7 +91,7 @@ class CreateCardViewModel(
                 if (createdCardId != null && !chipInitialized) {
                     runCatching { cardRepository.deleteDraftCard(createdCardId) }
                 }
-                state = CreateCardState.Error(e.message ?: "Unknown error")
+                state = CreateCardState.Error(CardManager.formatCardError(e))
                 e.printStackTrace()
             }
         }
@@ -93,9 +107,16 @@ class CreateCardViewModel(
             info.phoneNumber.toByteArray(Charsets.UTF_8)
         )
 
-        val totalLen = fields.sumOf { 1 + it.size }
+        val totalLen = screen.estimateInfoBytes(
+            idCard = info.idCard,
+            fullName = info.fullName,
+            dateOfBirth = info.dateOfBirth,
+            address = info.address,
+            phoneNumber = info.phoneNumber,
+            cardIdPlaceholderBytes = cardId.toString().toByteArray(Charsets.UTF_8).size
+        )
         if (totalLen > 115) {
-            throw IllegalArgumentException("Tổng độ dài thông tin ($totalLen bytes) vượt quá giới hạn 115 bytes của chip!")
+            throw IllegalArgumentException("Tổng độ dài thông tin vượt quá dung lượng lưu trữ của thẻ!")
         }
 
         val buffer = ByteArray(totalLen)
