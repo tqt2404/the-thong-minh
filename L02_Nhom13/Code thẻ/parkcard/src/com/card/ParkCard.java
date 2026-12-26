@@ -48,7 +48,6 @@ public class ParkCard extends Applet implements ExtendedLength {
     static final byte INS_UPDATE_AVATAR = (byte) 0x10;
     static final byte INS_GET_AVATAR = (byte) 0x11;
     static final byte INS_CREATE_SIGNATURE = (byte) 0x12;
-    //static final byte INS_GET_PUBLIC_KEY = (byte) 0x13;
     static final byte INS_SET_BACKEND_PUBLIC_KEY = (byte) 0x16;
     static final byte INS_GET_CARD_ID = (byte) 0x17;
     static final byte INS_GET_DB_ID = (byte) 0x18;
@@ -139,13 +138,16 @@ public class ParkCard extends Applet implements ExtendedLength {
 
     public void deselect() {
         if (pin != null) pin.logout();
-        if (systemSecret != null) systemSecret.reset();
+        if (systemSecret != null) systemSecret.logout();
         isSecretValidated = false;
         clearSession();
     }
 
     public void process(APDU apdu) {
         if (selectingApplet()) {
+            if (pin != null) pin.logout();
+            if (systemSecret != null) systemSecret.logout();
+            isSecretValidated = false;
             clearSession();
             return;
         }
@@ -181,7 +183,6 @@ public class ParkCard extends Applet implements ExtendedLength {
             case INS_UPDATE_AVATAR: updateAvatar(apdu); break;
 
             case INS_CREATE_SIGNATURE: createSignature(apdu); break;
-            //case INS_GET_PUBLIC_KEY: getPublicKey(buf, apdu); break;
             case INS_SET_BACKEND_PUBLIC_KEY: setBackendPublicKey(apdu); break;
             case INS_GET_CARD_ID: getCardId(apdu); break;
             case INS_GET_DB_ID: getDbId(apdu); break;
@@ -211,9 +212,13 @@ public class ParkCard extends Applet implements ExtendedLength {
         // Cau truc sau giai ma: [RealLength (1 byte)][Data (N bytes)][Padding...]
         short realLen = (short)(temporary[0] & 0xFF);
         
-        if (realLen <= 0 || realLen > 15) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        if (realLen <= 0 || realLen > 15) {
+            Util.arrayFillNonAtomic(temporary, (short)0, (short)16, (byte)0x00);
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
         
         Util.arrayCopy(temporary, (short)1, output, outputOff, realLen);
+        Util.arrayFillNonAtomic(temporary, (short)0, (short)16, (byte)0x00);
         return realLen;
     }
 //-----------------------------------------------------------------------------------------------------------   
@@ -255,12 +260,15 @@ public class ParkCard extends Applet implements ExtendedLength {
 
         // Giai ma de lay Secret ro
         // tempPinData o day duoc dung lam buffer trung gian chua Secret ro
-        short secretLen = decryptTransportData(buffer, ISO7816.OFFSET_CDATA, tempPinData, (short)0);
+        try {
+            short secretLen = decryptTransportData(buffer, ISO7816.OFFSET_CDATA, tempPinData, (short)0);
 
-        
-        // check match voi du lieu ro vua giai ma
-        if (systemSecret.match(tempPinData, (short)0, (byte)secretLen) == false) {
-            ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+            // check match voi du lieu ro vua giai ma
+            if (systemSecret.match(tempPinData, (short)0, (byte)secretLen) == false) {
+                ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
+            }
+        } finally {
+            Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
         }
         
         isSecretValidated = true;
@@ -275,6 +283,7 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void createPIN(APDU apdu) {
+        if (cardModel != null) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         byte[] buf = apdu.getBuffer();
         short lenReceived = apdu.setIncomingAndReceive();
         
@@ -283,29 +292,30 @@ public class ParkCard extends Applet implements ExtendedLength {
 		// bat dau doc tu vi tri du lieu
         short offset = ISO7816.OFFSET_CDATA;
 
-        // 1. Giai ma PIN
-        // Su dung tempPinData de chua PIN ro
-        short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
-        offset += 16; 
-        
-        if (pinLen > 32 || pinLen < 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-        
-        // Tao doi tuong PIN voi du lieu ro
-        pin = new PIN(tempPinData, (short)0, (short)pinLen, NUMBER_RETRY, pbkdf2Engine);
-        
-        // 2. Giai ma System Secret
-        // O day ta ghi de len tempPinData luon vi PIN da duoc new o tren.
-        short secretLen = decryptTransportData(buf, offset, tempPinData, (short)0);
-        offset += 16;
-        
-        if (secretLen > 16 || secretLen <= 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-		// thuc hien luu vinh vien
-        
-        // Khoi tao systemSecret nhu mot PIN moi
-        // Viec nay se tu dong Hash secret de luu tru, va tao Salt
-        systemSecret = new PIN(tempPinData, (short)0, (short)secretLen, (byte)3, pbkdf2Engine);
-		
-        generateAndBackupMasterKey(pin.getKEK());
+        try {
+            // 1. Giai ma PIN
+            // Su dung tempPinData de chua PIN ro
+            short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
+            offset += 16; 
+            
+            if (pinLen > 32 || pinLen <= 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            
+            // Tao doi tuong PIN voi du lieu ro
+            pin = new PIN(tempPinData, (short)0, (short)pinLen, NUMBER_RETRY, pbkdf2Engine);
+            
+            // 2. Giai ma System Secret
+            // O day ta ghi de len tempPinData luon vi PIN da duoc new o tren.
+            short secretLen = decryptTransportData(buf, offset, tempPinData, (short)0);
+            offset += 16;
+            
+            if (secretLen > 16 || secretLen <= 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            // Khoi tao systemSecret nhu mot PIN moi
+            systemSecret = new PIN(tempPinData, (short)0, (short)secretLen, NUMBER_RETRY, pbkdf2Engine);
+            
+            generateAndBackupMasterKey(pin.getKEK());
+        } finally {
+            Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
+        }
     }
  //-----------------------------------------------------------------------------------------------------------      
     private void updatePINDirect(APDU apdu) throws ISOException {
@@ -315,21 +325,25 @@ public class ParkCard extends Applet implements ExtendedLength {
         // DA SUA: Nhan vao 1 block 16 bytes ma hoa PIN moi
         if (lc != 16) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
 		// kiem tra xem masterKey co dang duoc mo hay khong
-        if (!masterKeyObj.isInitialized()) {
+        if (pin == null || !masterKeyObj.isInitialized()) {
             ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         }
         
-        // Giai ma PIN moi
-        short newPinLen = decryptTransportData(buf, ISO7816.OFFSET_CDATA, tempPinData, (short)0);
+        try {
+            // Giai ma PIN moi
+            short newPinLen = decryptTransportData(buf, ISO7816.OFFSET_CDATA, tempPinData, (short)0);
 
-		//kiem tra xem Pin co trung voi Pin cu kh
-        if (pin.check(tempPinData, (short)0, (byte)newPinLen)) {
-            ISOException.throwIt(SW_PIN_SAME_AS_OLD);
+            // kiem tra xem Pin co trung voi Pin cu kh
+            if (pin.check(tempPinData, (short)0, (byte)newPinLen)) {
+                ISOException.throwIt(SW_PIN_SAME_AS_OLD);
+            }
+
+            pin.update(tempPinData, (short)0, (byte)newPinLen);
+            // cap nhat lai khoa bao ve
+            saveMasterKeyToSlot(pin.getKEK(), encryptedMasterKey_User);
+        } finally {
+            Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
         }
-
-        pin.update(tempPinData, (short)0, (byte)newPinLen);
-        // cap nhat lai khoa bao ve
-        saveMasterKeyToSlot(pin.getKEK(), encryptedMasterKey_User);
     }
 //-----------------------------------------------------------------------------------------------------------   
 // sinh ra 1 masterkey 16 bytes ng u nhi�n
@@ -365,7 +379,11 @@ public class ParkCard extends Applet implements ExtendedLength {
 // lam sach cho an toan
     private void clearSession() {
         Util.arrayFillNonAtomic(masterKeyRAM, (short)0, (short)16, (byte)0x00);
+        Util.arrayFillNonAtomic(temporary, (short)0, (short)64, (byte)0x00);
+        Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
+        Util.arrayFillNonAtomic(tempMessage, (short)0, (short)256, (byte)0x00);
         masterKeyObj.clearKey();
+        wrappingKeyObj.clearKey();
     }
 //-----------------------------------------------------------------------------------------------------------  
 // ma hoa cua mode CBC, c� iv ramdom 
@@ -411,7 +429,9 @@ public class ParkCard extends Applet implements ExtendedLength {
 //-----------------------------------------------------------------------------------------------------------  
 // no tach tung truong theo form [Length][Data][Length][Data]..., doc xem length l� may de lay data
     private void createCard(APDU apdu) throws ISOException {
-        if (!masterKeyObj.isInitialized()) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        if (cardModel != null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
 
         byte[] buf = apdu.getBuffer();
         apdu.setIncomingAndReceive();
@@ -419,13 +439,11 @@ public class ParkCard extends Applet implements ExtendedLength {
         JCSystem.beginTransaction();
         cardModel = new CardModel();
         
-        byte offset = ISO7816.OFFSET_CDATA;
+        short offset = ISO7816.OFFSET_CDATA;
         short length;
 
         length = (short) (buf[offset] & 0xFF);
-        encryptInfo(buf, (short)(offset + 1), length, temporary, (short)0);
         cardModel.setId(buf, (short)(offset + 1), length);
-        
         offset += (short) (length + 1);
 
         length = (short) (buf[offset] & 0xFF);
@@ -452,12 +470,11 @@ public class ParkCard extends Applet implements ExtendedLength {
         encryptInfo(buf, (short)(offset + 1), length, temporary, (short)0);
         cardModel.setPhoneNumber(temporary, (short) 0, ENCRYPTED_INFO_SIZE);
 
-
-        Util.arrayFillNonAtomic(temporary, (short) 0, (short) 64, (byte) 0x00);
-        temporary[0] = (byte) '0';
-        encryptInfo(temporary, (short) 0, (short) 1, temporary, (short)0);
+        // Khoi tao so du ban dau = "0" (dung tempPinData tach biet tranh IV ghi de)
+        tempPinData[0] = (byte) '0';
+        encryptInfo(tempPinData, (short) 0, (short) 1, temporary, (short) 0);
         cardModel.setMoney(temporary, (short) 0, ENCRYPTED_INFO_SIZE);
-
+        Util.arrayFillNonAtomic(tempPinData, (short) 0, (short) 32, (byte) 0x00);
         
         Util.arrayFillNonAtomic(temporary, (short) 0, (short) 64, (byte) 0x00);
         temporary[0] = (byte) '-';
@@ -470,14 +487,14 @@ public class ParkCard extends Applet implements ExtendedLength {
         privateKey = (RSAPrivateKey) keyPair.getPrivate();
         publicKey = (RSAPublicKey) keyPair.getPublic();
         
-        //  Ma hoa Private Key (Exponent) bang MasterKey (ECB)
-        // tempMessage du to de chua key 128 bytes
+        // Ma hoa Private Key (Exponent) bang MasterKey (ECB)
         short expLen = privateKey.getExponent(tempMessage, (short)0);
         cipherWrap.init(masterKeyObj, Cipher.MODE_ENCRYPT);
         cipherWrap.doFinal(tempMessage, (short)0, expLen, encryptedPrivateKeyExp, (short)0);
         
-        // Xoa key ro de bao mat
+        // Xoa key ro & buffer tam de bao mat
         privateKey.clearKey();
+        Util.arrayFillNonAtomic(tempMessage, (short)0, (short)256, (byte)0x00);
 
         short pubKeyLen = serializePublicKey(publicKey, buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, pubKeyLen);
@@ -521,6 +538,7 @@ public class ParkCard extends Applet implements ExtendedLength {
 //-----------------------------------------------------------------------------------------------------------   
 // ham nap tien vao cua admin nen can check xem co phai day la admin kh
     private void updateMoney(APDU apdu) throws ISOException {
+        if (cardModel == null) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         byte[] buf = apdu.getBuffer();
         short lc = apdu.setIncomingAndReceive();
         if (!checkAdminForCurrentCommandFromBuffer(buf, ISO7816.OFFSET_CDATA, lc)) {
@@ -530,6 +548,7 @@ public class ParkCard extends Applet implements ExtendedLength {
         short msgLen = Util.getShort(buf, offset); offset += (short)(2 + msgLen);
         short sigLen = Util.getShort(buf, offset); offset += (short)(2 + sigLen);
         short moneyLen = (short)(lc - (offset - ISO7816.OFFSET_CDATA));
+        if (moneyLen <= 0 || moneyLen > 32) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         
         encryptInfo(buf, offset, moneyLen, temporary, (short)0);
         cardModel.setMoney(temporary, (short)0, ENCRYPTED_INFO_SIZE);
@@ -538,14 +557,12 @@ public class ParkCard extends Applet implements ExtendedLength {
 // may ham thanh toan, ky xong cho xac thuc thanh cong thi moi thanh toan
 // masterkey chua duoc giai ma thi kh thanh toan dc dau 
     private void updateMoneyDirect(APDU apdu) throws ISOException {
-        byte[] buf = apdu.getBuffer();
-        short lc = apdu.setIncomingAndReceive();
-        
-        if (lc == 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
-        
-        if (!masterKeyObj.isInitialized()) {
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
               ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         }
+        byte[] buf = apdu.getBuffer();
+        short lc = apdu.setIncomingAndReceive();
+        if (lc <= 0 || lc > 32) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
 
         encryptInfo(buf, ISO7816.OFFSET_CDATA, lc, temporary, (short)0);
         cardModel.setMoney(temporary, (short)0, ENCRYPTED_INFO_SIZE);
@@ -553,24 +570,32 @@ public class ParkCard extends Applet implements ExtendedLength {
 //----------------------------------------------------------------------------------------------------------- 
 // cap nhat han, phuc vu cho viec ra vao cong nen khong can ma hoa  
     private void updateExpired(APDU apdu) throws ISOException {
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
         short lc = apdu.setIncomingAndReceive();
-        if (lc == 0) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        if (lc <= 0 || lc > ENCRYPTED_INFO_SIZE) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         cardModel.setExpired(buf, ISO7816.OFFSET_CDATA, lc);
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void updateAvatar(APDU apdu) {
-        if (cardModel == null) ISOException.throwIt(ISO7816.SW_COMMAND_NOT_ALLOWED);
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
         short length = apdu.setIncomingAndReceive();
         // p1 va p2 ket hop lai de thanh 1 so
         short chunkOffset = Util.makeShort((byte)(buf[ISO7816.OFFSET_P1] & 0xFF), (byte)(buf[ISO7816.OFFSET_P2] & 0xFF));
         if (length == 0) return;
+        if (chunkOffset == 0) {
+            cardModel.getAvatar().clear();
+        }
 		// tinh xem can bao nhieu block
         short numBlocks = (short)((length + 15) / 16);
         short encryptedLength = (short)(numBlocks * 16);
         
-        if ((short)(chunkOffset + encryptedLength) > MAX_SIZE_AVATAR) 
+        if (chunkOffset < 0 || chunkOffset > MAX_SIZE_AVATAR || (short)(chunkOffset + encryptedLength) > MAX_SIZE_AVATAR) 
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
 
         byte[] avatarData = cardModel.getAvatar().getData();
@@ -599,64 +624,11 @@ public class ParkCard extends Applet implements ExtendedLength {
             cardModel.getAvatar().setSize(newEnd);
         }
     }
-    // mo rong
-    private void updateAvatarL(APDU apdu) {
-        if (cardModel == null) ISOException.throwIt(ISO7816.SW_COMMAND_NOT_ALLOWED);
-        if (!masterKeyObj.isInitialized()) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-        
-        byte[] buf = apdu.getBuffer();
-        
-        // apdu.getIncomingLength() tra ve tong do dai gui xuong
-        short totalLen = apdu.getIncomingLength(); 
-        
-        if (totalLen > MAX_SIZE_AVATAR) {
-            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
-        }
-        
-        // Du lieu anh duoc luu vao trong nay
-        byte[] avatarData = cardModel.getAvatar().getData();
-       
-        cipherWrap.init(masterKeyObj, Cipher.MODE_ENCRYPT);
-        
-        short bytesRead = 0;
-        short storageOffset = 0;
-        
-        // lay du lieu co san trong buffer adpu
-        short recvLen = apdu.setIncomingAndReceive();
-        short bufOffset = ISO7816.OFFSET_CDATA;
-        
-       
-        while (bytesRead < totalLen) {
-            
-            // chia 16byte de xu ly
-            short processedInLoop = 0;
-            while (processedInLoop < recvLen) {
-              
-                short remain = (short)(recvLen - processedInLoop);
-                short chunkSize = (remain > 16) ? (short)16 : remain;
-                
-                Util.arrayFillNonAtomic(temporary, (short)0, (short)16, (byte)0x00); // Padding 0
-                Util.arrayCopy(buf, (short)(bufOffset + processedInLoop), temporary, (short)0, chunkSize);
-                
-                cipherWrap.doFinal(temporary, (short)0, (short)16, avatarData, storageOffset);
-                
-                storageOffset += 16; 
-                processedInLoop += chunkSize;
-            }
-            
-            bytesRead += recvLen;
-            
-            if (bytesRead < totalLen) {
-                recvLen = apdu.receiveBytes((short)0);
-                bufOffset = (short)0;
-            }
-        }
-        
-        cardModel.getAvatar().setSize(storageOffset);
-    }
 //-----------------------------------------------------------------------------------------------------------   
     private void getAvatar(APDU apdu) {
-        if (cardModel == null || cardModel.getAvatar() == null) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        if (cardModel == null || cardModel.getAvatar() == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         
         byte[] encryptedData = cardModel.getAvatar().getData();
         short encryptedSize = cardModel.getAvatar().getSize();
@@ -703,78 +675,26 @@ public class ParkCard extends Applet implements ExtendedLength {
              if (totalSent >= actualSize) break;
         }
     }
-    // mo rong
-    private void getAvatarL(APDU apdu) {
-        if (cardModel == null || cardModel.getAvatar() == null) 
-            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-        if (!masterKeyObj.isInitialized()) 
-            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
-            
-        byte[] encryptedData = cardModel.getAvatar().getData();
-        short encryptedSize = cardModel.getAvatar().getSize();
-        
-        if (encryptedSize == 0) {
-             apdu.setOutgoingAndSend((short)0, (short)0); 
-             return;
-        }
-
-        // Tinh kich thuoc that khi loai bo padding
-        // Decrypt block cuoi cung (16 bytes) vao temporary e em padding
-        cipherWrap.init(masterKeyObj, Cipher.MODE_DECRYPT);
-        cipherWrap.doFinal(encryptedData, (short)(encryptedSize - 16), (short)16, temporary, (short)0);
-        
-        short paddingCount = 0;
-        
-        for (short i = 15; i >= 0; i--) {
-            if (temporary[i] == 0) paddingCount++; else break;
-        }
-        
-        short actualSize = (short)(encryptedSize - paddingCount);
-
-
-        apdu.setOutgoing();
-        apdu.setOutgoingLength(actualSize);
-        
-        short sentBytes = 0;
-        short currentOffset = 0;
-        
-        // V�ng lp gii m� v� gi dn (Stream sending)
-        while (sentBytes < actualSize) {
-            // Gii m� 1 block 16 bytes t Persistent v�o RAM
-            cipherWrap.init(masterKeyObj, Cipher.MODE_DECRYPT);
-            cipherWrap.doFinal(encryptedData, currentOffset, (short)16, temporary, (short)0);
-            
-            // T�nh s byte thc t cn gi trong block n�y (tr padding nu l� block cui)
-            short bytesToSend = 16;
-            if ((short)(sentBytes + 16) > actualSize) {
-                bytesToSend = (short)(actualSize - sentBytes);
-            }
-            
-            // Gi on d liu � gii m�
-            apdu.sendBytesLong(temporary, (short)0, bytesToSend);
-            
-            sentBytes += bytesToSend;
-            currentOffset += 16;
-        }
-    }
 //-----------------------------------------------------------------------------------------------------------   
     private void getCard(APDU apdu) throws ISOException {
-        if (cardModel == null) return;
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
-        byte offset = 0;
+        short offset = 0;
         
         buf[offset] = (byte)decryptInfoField(cardModel.getIdCard(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         buf[offset] = (byte)decryptInfoField(cardModel.getFullName(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         buf[offset] = (byte)decryptInfoField(cardModel.getDateOfBirth(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         buf[offset] = (byte)decryptInfoField(cardModel.getAddress(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         buf[offset] = (byte)decryptInfoField(cardModel.getPhoneNumber(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         buf[offset] = (byte)decryptInfoField(cardModel.getMoney(), buf, (short)(offset + 1));
-        offset += (short) (buf[offset] + 1);
+        offset += (short) ((buf[offset] & 0xFF) + 1);
         
         
         byte[] expiredData = cardModel.getExpired();
@@ -789,6 +709,9 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------      
     private void getMoney(APDU apdu) throws ISOException {
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
         short length = decryptInfoField(cardModel.getMoney(), buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, length);
@@ -804,11 +727,17 @@ public class ParkCard extends Applet implements ExtendedLength {
         // DA SUA: Nhan vao 1 block 16 bytes ma hoa
         if (dataLen != 16) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         
-        // Giai ma PIN
-        short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
+        boolean matched;
+        try {
+            // Giai ma PIN
+            short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
+            matched = pin.match(tempPinData, (short)0, (byte)pinLen);
+        } finally {
+            Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
+        }
 
 		// neu pin dung kich hoat masterkey
-        if (pin.match(tempPinData, (short)0, (byte)pinLen)) {
+        if (matched) {
             try {
                 restoreMasterKeyFromSlot(pin.getKEK(), encryptedMasterKey_User);
             } catch (Exception e) {
@@ -822,11 +751,12 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void updatePIN(APDU apdu) throws ISOException {
-        if (!masterKeyObj.isInitialized()) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        if (pin == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
-        apdu.setIncomingAndReceive();
+        short lc = apdu.setIncomingAndReceive();
         // kiem tra xem du quyen kh	
-        short lc = (short)(buf[ISO7816.OFFSET_LC] & 0xFF);
         if (!checkAdminForCurrentCommandFromBuffer(buf, ISO7816.OFFSET_CDATA, lc)) {
               ISOException.throwIt(ISO7816.SW_SECURITY_STATUS_NOT_SATISFIED);
         }
@@ -835,17 +765,18 @@ public class ParkCard extends Applet implements ExtendedLength {
         short msgLen = Util.getShort(buf, offset); offset += (short)(2 + msgLen);
         short sigLen = Util.getShort(buf, offset); offset += (short)(2 + sigLen);
         
-        // Data sau chu ky bay gio la 1 block 16 bytes ma hoa PIN moi
-        // Structure cu: [pinLen][pin] -> Structure moi: [16 bytes Encrypted PIN]
-        
-        // Giai ma PIN moi
-        short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
-
-        pin.update(tempPinData, (short)0, (byte)pinLen);
-        saveMasterKeyToSlot(pin.getKEK(), encryptedMasterKey_User);
+        try {
+            // Giai ma PIN moi
+            short pinLen = decryptTransportData(buf, offset, tempPinData, (short)0);
+            pin.update(tempPinData, (short)0, (byte)pinLen);
+            saveMasterKeyToSlot(pin.getKEK(), encryptedMasterKey_User);
+        } finally {
+            Util.arrayFillNonAtomic(tempPinData, (short)0, (short)32, (byte)0x00);
+        }
     }
 //-----------------------------------------------------------------------------------------------------------      
     private void resetPIN(APDU apdu) throws ISOException {
+        if (pin == null) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
         byte[] buf = apdu.getBuffer();
         short lc = apdu.setIncomingAndReceive();
         if (!checkAdminForCurrentCommandFromBuffer(buf, ISO7816.OFFSET_CDATA, lc)) {
@@ -862,9 +793,12 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void entryGate(APDU apdu) {
-        if (cardModel == null) ISOException.throwIt(ISO7816.SW_COMMAND_NOT_ALLOWED);
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
-        apdu.setIncomingAndReceive();
+        short lc = apdu.setIncomingAndReceive();
+        if (lc < 8) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         if (cardModel.getIsInside()) {
              buf[0] = 0; apdu.setOutgoingAndSend((short)0, (short)1); return;
         }
@@ -874,7 +808,9 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void exitGate(APDU apdu) {
-        if (cardModel == null) ISOException.throwIt(ISO7816.SW_COMMAND_NOT_ALLOWED);
+        if (cardModel == null || !masterKeyObj.isInitialized()) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
         if (!cardModel.getIsInside()) {
              buf[0] = 0; apdu.setOutgoingAndSend((short)0, (short)1); return;
@@ -910,9 +846,12 @@ public class ParkCard extends Applet implements ExtendedLength {
     }
 //-----------------------------------------------------------------------------------------------------------   
     private void setBackendPublicKey(APDU apdu) {
+        if (cardModel == null || cardModel.getBackendPublicKeyLen() != 0) {
+            ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+        }
         byte[] buf = apdu.getBuffer();
         short len = apdu.setIncomingAndReceive();
-        if (len > 200) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        if (len <= 0 || len > 200) ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         cardModel.setBackendPublicKey(buf, ISO7816.OFFSET_CDATA, len);
         cachedBackendPubKey = null;
     }
@@ -926,27 +865,32 @@ public class ParkCard extends Applet implements ExtendedLength {
          short len = apdu.setIncomingAndReceive();
          
          // DA SUA: Giai ma Private Key truoc khi ky
-         if (!masterKeyObj.isInitialized()) ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+         if (cardModel == null || publicKey == null || privateKey == null || !masterKeyObj.isInitialized()) {
+             ISOException.throwIt(ISO7816.SW_CONDITIONS_NOT_SATISFIED);
+         }
          
-         // 1. Giai ma Exponent vao tempMessage
-         cipherWrap.init(masterKeyObj, Cipher.MODE_DECRYPT);
-         cipherWrap.doFinal(encryptedPrivateKeyExp, (short)0, (short)128, tempMessage, (short)0);
-         
-         // 2. Lay Modulus tu PublicKey (vi modulus khong bi xoa) vao cuoi buffer
-         // RSA 1024 bit modulus = 128 bytes
-         short modLen = publicKey.getModulus(tempMessage, (short)128); 
-         
-         // 3. Khoi phuc Private Key
-         privateKey.setModulus(tempMessage, (short)128, modLen);
-         privateKey.setExponent(tempMessage, (short)0, (short)128);
-         
-         // 4. Ky
-         signature.init(privateKey, Signature.MODE_SIGN);
-         short sigLen = signature.sign(buf, ISO7816.OFFSET_CDATA, len, signatureBuffer, (short)0);
-         
-         // 5. Xoa key sau khi dung xong de bao mat
-         privateKey.clearKey();
-         Util.arrayFillNonAtomic(tempMessage, (short)0, (short)256, (byte)0);
+         short sigLen;
+         try {
+             // 1. Giai ma Exponent vao tempMessage
+             cipherWrap.init(masterKeyObj, Cipher.MODE_DECRYPT);
+             cipherWrap.doFinal(encryptedPrivateKeyExp, (short)0, (short)128, tempMessage, (short)0);
+             
+             // 2. Lay Modulus tu PublicKey (vi modulus khong bi xoa) vao cuoi buffer
+             // RSA 1024 bit modulus = 128 bytes
+             short modLen = publicKey.getModulus(tempMessage, (short)128); 
+             
+             // 3. Khoi phuc Private Key
+             privateKey.setModulus(tempMessage, (short)128, modLen);
+             privateKey.setExponent(tempMessage, (short)0, (short)128);
+             
+             // 4. Ky
+             signature.init(privateKey, Signature.MODE_SIGN);
+             sigLen = signature.sign(buf, ISO7816.OFFSET_CDATA, len, signatureBuffer, (short)0);
+         } finally {
+             // 5. Luon xoa key sau khi dung xong de bao mat
+             privateKey.clearKey();
+             Util.arrayFillNonAtomic(tempMessage, (short)0, (short)256, (byte)0);
+         }
          
          apdu.setOutgoing();
          apdu.setOutgoingLength(sigLen);
@@ -1063,23 +1007,6 @@ private boolean verifySignatureFromBE(byte[] message, short messageLen, byte[] s
 private boolean isAdminRole(byte[] message, short messageLen) {
     return messageLen >= 1 && message[(short)(messageLen - 1)] == ROLE_ADMIN;
 }
-
-//-----------------------------------------------------------------------------------------------------------      
-// Lay Public Key cua the (tu RSA key pair da tao)
-// Ham nay tao MOI key pair moi lan goi
-// Nen dung key pair da luu tu luc createCard()
-// private void getPublicKey(byte[] buf, APDU apdu) {
-    // // TAO MOI key pair (SAI THIET KE)
-    // KeyPair keyPair = generateKeyPair();
-    // privateKey = (RSAPrivateKey) keyPair.getPrivate();
-    // publicKey = (RSAPublicKey) keyPair.getPublic();
-    
-    // // Serialize Public Key ra buffer
-    // short length = serializePublicKey(publicKey, buf, (short) 0);
-    
-    // // Gui tra ve may tinh
-    // apdu.setOutgoingAndSend((short) 0, length);
-// }
 
 //-----------------------------------------------------------------------------------------------------------       
 // Tao cap khoa RSA 1024-bit

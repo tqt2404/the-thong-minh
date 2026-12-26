@@ -68,6 +68,7 @@ public class CardModel {
     public void setId(byte[] buffer, short offset, short length){
         // Kim tra  d�i  tr�nh li tr�n mng
         if (length > id.length) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        Util.arrayFillNonAtomic(id, (short) 0, (short) id.length, (byte) 0x00);
         Util.arrayCopy(buffer, offset, id, (short) 0, length);
     }
     public byte[] getId(){
@@ -115,6 +116,7 @@ public class CardModel {
 
     public void setExpired(byte[] buffer, short offset, short length) {
         if (length > ENCRYPTED_SIZE) ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        Util.arrayFillNonAtomic(expired, (short) 0, ENCRYPTED_SIZE, (byte) 0x00);
         Util.arrayCopy(buffer, offset, expired, (short) 0, length);
     }
     public byte[] getExpired() { return expired; }
