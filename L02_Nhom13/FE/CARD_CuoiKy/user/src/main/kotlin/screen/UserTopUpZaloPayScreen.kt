@@ -1,9 +1,12 @@
 package screen
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -75,61 +78,87 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
             cardId = id
             currentBalance = bal
         }.onFailure {
-            errorText = "Không đọc được thông tin thẻ: ${it.message}"
+            errorText = "Không đọc được thông tin thẻ: ${CardManager.formatCardError(it as? Exception ?: Exception(it))}"
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            pollJob?.cancel()
-        }
+        onDispose { pollJob?.cancel() }
     }
 
     fun startPolling(orderId: String, dbId: Int, orderAmount: Long) {
         pollJob?.cancel()
         pollJob = scope.launch {
+            val startedAt = System.currentTimeMillis()
+            var consecutiveErrors = 0
             while (waitingOrderId == orderId) {
                 delay(2000L)
-                val statusRes = repository.getZaloPayStatus(orderId).getOrNull() ?: continue
+                if (System.currentTimeMillis() - startedAt > 15 * 60 * 1000L) {
+                    cancelWaiting()
+                    errorText = "Đơn thanh toán ZaloPay đã quá thời gian chờ (15 phút). Vui lòng tạo đơn mới."
+                    return@launch
+                }
+                val res = repository.getZaloPayStatus(orderId)
+                val statusRes = res.getOrNull()
+                if (statusRes == null) {
+                    consecutiveErrors++
+                    if (consecutiveErrors >= 10) {
+                        cancelWaiting()
+                        errorText = "Mất kết nối máy chủ khi kiểm tra trạng thái ZaloPay."
+                        return@launch
+                    }
+                    continue
+                }
+                consecutiveErrors = 0
+
                 when (statusRes.status) {
                     "PAID" -> {
                         statusMessage = "Thanh toán ZaloPay thành công! Đang tự động ghi tiền vào thẻ..."
                         try {
-                            val (newBal, msgB64, sigB64) = withContext(Dispatchers.IO) {
-                                val chipBal = CardManager.getMoneyFromCard()
-                                val targetBal = chipBal + orderAmount
+                            val (chipBal, msgB64, sigB64) = withContext(Dispatchers.IO) {
+                                val bal = CardManager.getMoneyFromCard()
                                 val msgBytes = "zalopay_confirm:$dbId:$orderId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
                                 val sigBytes = CardManager.signDataWithCard(msgBytes)
                                 Triple(
-                                    targetBal,
+                                    bal,
                                     Base64.getEncoder().encodeToString(msgBytes),
                                     Base64.getEncoder().encodeToString(sigBytes)
                                 )
                             }
-                            val confirmRes = repository.confirmZaloPayOrder(orderId, dbId, newBal, msgB64, sigB64).getOrThrow()
+                            val confirmRes = repository.confirmZaloPayOrder(
+                                orderId = orderId,
+                                cardId = dbId,
+                                newBalance = chipBal + orderAmount,
+                                message = msgB64,
+                                signature = sigB64
+                            ).getOrThrow()
                             if (!confirmRes.success) {
                                 errorText = confirmRes.error ?: "Xác nhận nạp tiền thất bại"
                                 cancelWaiting()
                                 return@launch
                             }
+                            // Dùng số dư chuẩn do Backend tính toán và ký
+                            val authoritativeBalance = confirmRes.balance
                             val adminMsgBytes = Base64.getDecoder().decode(confirmRes.message)
                             val adminSigBytes = Base64.getDecoder().decode(confirmRes.signature)
                             withContext(Dispatchers.IO) {
-                                CardManager.updateMoneyOnCard(adminMsgBytes, adminSigBytes, newBal.toString())
+                                CardManager.updateMoneyOnCard(adminMsgBytes, adminSigBytes, authoritativeBalance.toString())
                             }
-                            currentBalance = newBal
+                            currentBalance = authoritativeBalance
                             cancelWaiting()
                             successTitle = "Nạp tiền ZaloPay thành công (+${formatVnAmount(orderAmount.toString())})"
                             val zpCode = confirmRes.gatewayTransId ?: orderId
-                            successSubtitle = "Mã GD: $zpCode • Số dư mới: ${formatVnAmount(newBal.toString())}"
+                            successSubtitle = "Mã GD: $zpCode • Số dư mới: ${formatVnAmount(authoritativeBalance.toString())}"
                             return@launch
                         } catch (e: Exception) {
-                            errorText = "Lỗi ghi tiền vào thẻ: ${e.message}"
+                            errorText = "Lỗi ghi tiền vào thẻ: ${CardManager.formatCardError(e)}"
                             cancelWaiting()
                             return@launch
                         }
                     }
                     "COMPLETED" -> {
+                        runCatching { withContext(Dispatchers.IO) { CardManager.getMoneyFromCard() } }
+                            .onSuccess { currentBalance = it }
                         cancelWaiting()
                         successTitle = "Giao dịch đã hoàn tất"
                         successSubtitle = "Mã đơn: $orderId"
@@ -151,8 +180,8 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
             successTitle = null
             successSubtitle = null
             val amount = amountText.toLongOrNull()
-            if (amount == null || amount < 1000L) {
-                errorText = "Vui lòng nhập số tiền hợp lệ (tối thiểu 1.000 đ)"
+            if (amount == null || amount !in 1_000L..50_000_000L) {
+                errorText = "Số tiền nạp hợp lệ phải từ 1.000 đ đến 50.000.000 đ"
                 return@launch
             }
             val dbId = cardId ?: withContext(Dispatchers.IO) { CardManager.getDatabaseId().toIntOrNull() }
@@ -185,16 +214,19 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                 openBrowser(res.payUrl)
                 startPolling(res.orderId, dbId, amount)
             } catch (e: Exception) {
-                errorText = "Lỗi tạo thanh toán ZaloPay: ${e.message}"
+                errorText = "Lỗi tạo thanh toán ZaloPay: ${CardManager.formatCardError(e)}"
                 isLoading = false
             }
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         SectionHeader(
-            title = "Nạp tiền qua ZaloPay (Sandbox)",
-            subtitle = "Thanh toán trực tuyến ZaloPay Sandbox và tự động ghi tiền vào chip qua chữ ký RSA"
+            title = "Nạp tiền qua ZaloPay",
+            subtitle = "Thanh toán trực tuyến qua ZaloPay và tự động cộng tiền vào thẻ"
         )
 
         AppCard(modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
@@ -212,7 +244,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                                 currentBalance?.let { formatVnAmount(it.toString()) } ?: "Đang đọc...",
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = ParkColors.PrimaryDark
+                                color = ParkColors.Primary
                             )
                         }
                     }
@@ -225,7 +257,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
 
                 OutlinedTextField(
                     value = amountText,
-                    onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 9) amountText = it },
+                    onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 8) amountText = it },
                     label = { Text("Số tiền muốn nạp (VNĐ)") },
                     enabled = waitingOrderId == null && !isLoading,
                     singleLine = true,
@@ -236,19 +268,20 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     quickAmounts.forEach { preset ->
+                        val selected = amountText == preset.toString()
                         OutlinedButton(
                             onClick = { amountText = preset.toString() },
                             enabled = waitingOrderId == null && !isLoading,
                             shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) ParkColors.Primary else ParkColors.BorderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                backgroundColor = if (selected) ParkColors.PrimarySoft else ParkColors.Surface,
+                                contentColor = if (selected) ParkColors.Primary else ParkColors.TextPrimary
+                            ),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                "${preset / 1000}k",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (amountText == preset.toString()) ParkColors.Primary else ParkColors.TextPrimary
-                            )
+                            Text("${preset / 1000}k", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -275,8 +308,14 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                 }
 
                 if (waitingOrderId != null) {
-                    AppCard(modifier = Modifier.fillMaxWidth()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = ParkColors.SurfaceMuted,
+                        border = BorderStroke(1.dp, ParkColors.PrimaryBorder),
+                        elevation = 0.dp
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = ParkColors.Primary)
                                 Text(statusMessage ?: "Đang chờ thanh toán ZaloPay...", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ParkColors.TextPrimary)
@@ -284,7 +323,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                             Text("Số tiền: ${formatVnAmount(waitingAmount.toString())}", fontSize = 12.sp, color = ParkColors.TextSecondary)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SecondaryButton(
-                                    text = "Mở lại trang ZaloPay",
+                                    text = "Mở lại ZaloPay",
                                     onClick = { waitingPayUrl?.let { openBrowser(it) } },
                                     leadingIcon = Icons.Rounded.OpenInBrowser,
                                     modifier = Modifier.weight(1f)

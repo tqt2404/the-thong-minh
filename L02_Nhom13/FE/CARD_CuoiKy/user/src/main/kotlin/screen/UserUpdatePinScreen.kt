@@ -3,20 +3,21 @@ package screen
 import Navigator
 import Screen
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.*
+import androidx.compose.material.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Password
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.*
 import utils.CardManager
 import java.util.Base64
 
@@ -40,8 +41,8 @@ fun UserUpdatePinScreen(
             errorText = null
             successText = null
             try {
-                if (currentPin.length !in 4..6 || newPin.length !in 4..6 || confirmPin.length !in 4..6) {
-                    errorText = "PIN phải từ 4-6 số!"
+                if (currentPin.length != 6 || newPin.length != 6 || confirmPin.length != 6) {
+                    errorText = "Mã PIN phải gồm đúng 6 chữ số!"
                     return@launch
                 }
                 if (newPin != confirmPin) {
@@ -52,8 +53,8 @@ fun UserUpdatePinScreen(
                     errorText = "PIN mới phải khác PIN hiện tại!"
                     return@launch
                 }
-                if (forceFirstTime && newPin == "123456") {
-                    errorText = "Không được dùng lại PIN mặc định 123456!"
+                if (newPin == "123456") {
+                    errorText = "Không được đặt lại PIN mặc định 123456!"
                     return@launch
                 }
 
@@ -62,12 +63,25 @@ fun UserUpdatePinScreen(
                 }
                 if (!verifyResult.first) {
                     val tries = verifyResult.second
-                    errorText = if (tries == 0) "Thẻ đã bị khóa!" else "PIN hiện tại sai! Còn $tries lần thử"
+                    if (tries == 0) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val id = CardManager.getDatabaseId().toIntOrNull() ?: return@runCatching
+                                val (mB64, sB64) = CardManager.signPinLocked(id)
+                                repository.markPinLocked(id, mB64, sB64)
+                            }
+                        }
+                        CardManager.disconnect()
+                        navigator.navigateTo(Screen.ConnectCard)
+                    } else {
+                        errorText = "PIN hiện tại sai! Còn $tries / 3 lần thử."
+                    }
                     return@launch
                 }
 
                 withContext(Dispatchers.IO) {
                     val dbId = CardManager.getDatabaseId()
+                    val idInt = dbId.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ từ chip")
                     val timestamp = System.currentTimeMillis()
                     val txMessage = "update_pin:$dbId:$newPin:$timestamp"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
@@ -82,114 +96,109 @@ fun UserUpdatePinScreen(
                         signature = sigB64
                     )
                     if (!response.success) {
-                        throw Exception("Backend verification failed")
+                        throw Exception(response.message.ifBlank { "Xác thực giao dịch trên hệ thống thất bại" })
                     }
 
+                    // Đổi PIN trên chip và đảm bảo đồng bộ trạng thái lên DB
                     CardManager.updatePinOnCardDirect(newPin)
-                    dbId.toIntOrNull()?.let { id ->
-                        repository.markPinChanged(id, newPin, msgB64, sigB64)
-                    }
+                    repository.markPinChanged(idInt, newPin, msgB64, sigB64).getOrThrow()
                 }
 
                 if (forceFirstTime) {
                     navigator.navigateTo(Screen.ViewInfo)
                 } else {
-                    successText = "Đổi PIN thành công!\nVui lòng sử dụng PIN mới từ lần sau"
+                    successText = "Đổi PIN thành công! Vui lòng sử dụng mã PIN mới từ lần đăng nhập sau."
                     currentPin = ""
                     newPin = ""
                     confirmPin = ""
                 }
             } catch (e: Exception) {
-                errorText = "Lỗi đổi PIN: ${e.message}"
-                e.printStackTrace()
+                errorText = "Lỗi đổi PIN: ${CardManager.formatCardError(e)}"
             } finally {
                 isLoading = false
             }
         }
     }
 
-    FeatureScreenTemplate(
-        title = if (forceFirstTime) "Bắt buộc đổi PIN lần đầu" else "Đổi PIN",
-        description = if (forceFirstTime) "Vui lòng đổi từ PIN mặc định 123456 sang PIN bảo mật của riêng bạn" else "Thay đổi mã PIN của thẻ",
-        onBack = { if (!forceFirstTime) navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = Color(0xFF06B6D4),
-        content = {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                ui.AppCard(modifier = Modifier.width(480.dp)) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (forceFirstTime) {
-                            ui.StatusBanner("Bạn đang dùng PIN mặc định 123456. Hãy đổi PIN mới để tiếp tục sử dụng thẻ!", isError = true)
-                            Spacer(modifier = Modifier.height(14.dp))
-                        } else {
-                            Text(
-                                "Cập nhật mã PIN",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = ui.ParkColors.TextPrimary,
-                                modifier = Modifier.padding(bottom = 20.dp)
-                            )
+    Column(
+        modifier = Modifier.fillMaxSize().padding(if (forceFirstTime) 28.dp else 0.dp)
+    ) {
+        SectionHeader(
+            title = if (forceFirstTime) "Bắt buộc đổi PIN lần đầu" else "Đổi mã PIN",
+            subtitle = if (forceFirstTime) "Vui lòng đổi từ PIN mặc định 123456 sang PIN bảo mật 6 chữ số của riêng bạn" else "Thay đổi mã PIN 6 chữ số của thẻ thành viên"
+        )
 
-                            OutlinedTextField(
-                                value = currentPin,
-                                onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) currentPin = it },
-                                label = { Text("PIN hiện tại") },
-                                placeholder = { Text("Nhập 4-6 số") },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ui.lightTextFieldColors(),
-                                shape = RoundedCornerShape(10.dp),
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation()
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                        }
-
-                        OutlinedTextField(
-                            value = newPin,
-                            onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) newPin = it },
-                            label = { Text("PIN mới (4-6 số)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ui.lightTextFieldColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation()
+        Box(
+            modifier = Modifier.fillMaxSize().padding(top = 20.dp),
+            contentAlignment = if (forceFirstTime) Alignment.Center else Alignment.TopCenter
+        ) {
+            AppCard(modifier = Modifier.width(480.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (forceFirstTime) {
+                        StatusBanner("Thẻ đang dùng PIN mặc định 123456. Hãy đổi sang PIN mới để tiếp tục sử dụng.", isWarning = true)
+                    } else {
+                        Text("Cập nhật mã PIN", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary)
+                        AppTextField(
+                            value = currentPin,
+                            onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) currentPin = it },
+                            label = "PIN hiện tại (6 số)",
+                            placeholder = "Nhập 6 chữ số",
+                            isPassword = true,
+                            enabled = !isLoading,
+                            modifier = Modifier.fillMaxWidth()
                         )
+                    }
 
-                        Spacer(modifier = Modifier.height(14.dp))
+                    AppTextField(
+                        value = newPin,
+                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) newPin = it },
+                        label = "PIN mới (đúng 6 số)",
+                        placeholder = "Nhập 6 chữ số khác 123456",
+                        isPassword = true,
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                        OutlinedTextField(
-                            value = confirmPin,
-                            onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) confirmPin = it },
-                            label = { Text("Xác nhận PIN mới") },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ui.lightTextFieldColors(),
-                            shape = RoundedCornerShape(10.dp),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation()
-                        )
+                    AppTextField(
+                        value = confirmPin,
+                        onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) confirmPin = it },
+                        label = "Xác nhận PIN mới",
+                        placeholder = "Nhập lại 6 chữ số",
+                        isPassword = true,
+                        enabled = !isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                    StatusBanner(errorText, isError = true)
+                    StatusBanner(successText)
 
-                        ui.StatusBanner(errorText, isError = true)
-                        ui.StatusBanner(successText)
-                        if (errorText != null || successText != null) Spacer(modifier = Modifier.height(12.dp))
+                    PrimaryButton(
+                        text = if (forceFirstTime) "Xác nhận đổi PIN & Tiếp tục" else "Đổi mã PIN",
+                        leadingIcon = Icons.Rounded.Password,
+                        onClick = doUpdatePin,
+                        enabled = !isLoading && currentPin.length == 6 && newPin.length == 6 && confirmPin.length == 6,
+                        isLoading = isLoading,
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                        ui.PrimaryButton(
-                            text = if (forceFirstTime) "Xác nhận đổi PIN & Tiếp tục" else "Đổi PIN",
-                            onClick = doUpdatePin,
-                            enabled = !isLoading && currentPin.length in 4..6 && newPin.length in 4..6 && confirmPin.length in 4..6,
-                            isLoading = isLoading,
+                    if (forceFirstTime) {
+                        SecondaryButton(
+                            text = "Rút thẻ",
+                            leadingIcon = Icons.Rounded.Logout,
+                            textColor = ParkColors.Error,
+                            borderColor = ParkColors.ErrorBorder,
+                            onClick = {
+                                CardManager.disconnect()
+                                navigator.navigateTo(Screen.ConnectCard)
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
             }
         }
-    )
+    }
 }

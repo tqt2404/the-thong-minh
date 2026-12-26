@@ -11,7 +11,9 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
 object CardManager {
+    @Volatile
     var activeCard: Card? = null
+    @Volatile
     var activeChannel: CardChannel? = null
     var lastErrorMessage: String? = null
 
@@ -46,8 +48,11 @@ object CardManager {
         block[0] = data.size.toByte() // Byte dau luu do dai
         System.arraycopy(data, 0, block, 1, data.size) // Copy data vao sau do
 
-        // Ma hoa AES-128 ECB NoPadding
-        val keySpec = SecretKeySpec(TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8), "AES")
+        val keyBytes = TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8)
+        if (keyBytes.size != 16) {
+            throw IllegalStateException("Thiếu cấu hình TRANSPORT_KEY_STRING (16 bytes) trong file .env")
+        }
+        val keySpec = SecretKeySpec(keyBytes, "AES")
         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, keySpec)
 
@@ -111,7 +116,7 @@ object CardManager {
 
     fun disconnect() {
         try {
-            activeCard?.disconnect(true)
+            activeCard?.disconnect(false)
         } catch (_: Exception) {
         }
         activeCard = null
@@ -119,6 +124,18 @@ object CardManager {
     }
 
     fun isConnected(): Boolean = activeCard != null
+
+    /** Dịch lỗi PC/SC (nhất là SCARD_W_RESET_CARD) sang thông báo tiếng Việt và tự xóa handle cũ. */
+    fun formatCardError(e: Exception): String {
+        val raw = e.toString()
+        if (raw.contains("SCARD_W_RESET_CARD", ignoreCase = true) ||
+            raw.contains("SCARD_W_REMOVED_CARD", ignoreCase = true)
+        ) {
+            disconnect()
+            return "Thẻ vừa bị reset hoặc bị ứng dụng khác tác động. Vui lòng bấm 'Kết nối thẻ' lại!"
+        }
+        return e.message ?: raw
+    }
 
     //------------------------------------------------------------------------------------------------------------------
     // THÊM: Kiểm tra thẻ trắng (chưa có dữ liệu)
@@ -273,24 +290,26 @@ object CardManager {
         return moneyStr.toLongOrNull() ?: 0L
     }
 
-    // NEW: Sign data with card private key
+    // Sign data with card private key (INS 0x12)
     fun signDataWithCard(data: ByteArray): ByteArray {
         val ch = activeChannel ?: throw Exception("No card channel!")
-
-        println("=== CARD SIGN REQUEST ===")
-        println("Data to card: '${String(data, Charsets.UTF_8)}'")
-        val testHash = java.security.MessageDigest.getInstance("SHA-1")
-        val expectedHash = testHash.digest(data)
-        println("Expected SHA-1: ${expectedHash.joinToString("") { "%02X".format(it) }}")
-
         val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, data) // INS_CREATE_SIGNATURE
         val resp = ch.transmit(cmd)
-
         if (resp.sw != 0x9000) {
             throw Exception("Sign failed. SW=${String.format("%04X", resp.sw)}")
         }
-
         return resp.data // 128 bytes RSA-1024 signature
+    }
+
+    /** Ký thông điệp pin_locked bằng slot hệ thống để đồng bộ khóa thẻ lên Backend khi sai PIN 3 lần. */
+    fun signPinLocked(cardId: Int): Pair<String, String> {
+        verifySystemSecret()
+        val msgBytes = "pin_locked:$cardId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+        val sigBytes = signDataWithCard(msgBytes)
+        return Pair(
+            Base64.getEncoder().encodeToString(msgBytes),
+            Base64.getEncoder().encodeToString(sigBytes)
+        )
     }
 
     // NEW: Update money on card (with backend signature)
@@ -353,28 +372,18 @@ object CardManager {
     fun updatePinOnCardDirect(newPin: String): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        println("=== UPDATE PIN DIRECT (USER MODE) ===")
-        println("New PIN: $newPin")
-
         val pinBytes = newPin.toByteArray(Charsets.UTF_8)
-
-        // MA HOA PIN
         val encryptedPin = encryptTransportBlock(pinBytes)
 
-        // Sá»­ dá»¥ng INS_UPDATE_PIN_DIRECT (0x25)
-        // Gui 16 bytes da ma hoa
         val cmd = CommandAPDU(0x00, 0x25, 0x00, 0x00, encryptedPin)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
-            // Check loi PIN giong cu
             if (resp.sw == 0x6A80) {
-                throw Exception("PIN má»›i khÃ´ng Ä'Æ°á»£c trÃ¹ng vá»›i PIN cÅ©!")
+                throw Exception("PIN mới không được trùng với PIN cũ!")
             }
-            throw Exception("Update PIN direct failed. SW=${String.format("%04X", resp.sw)}")
+            throw Exception("Đổi PIN thất bại (SW=${String.format("%04X", resp.sw)})")
         }
-
-        println("✓ PIN updated successfully (direct)")
         return true
     }
 

@@ -5,19 +5,22 @@ import Screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.*
+import androidx.compose.material.Icon
+import androidx.compose.material.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Contactless
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import data.api.RetrofitInstance
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.*
 import utils.CardManager
 import java.util.Base64
 
@@ -28,13 +31,20 @@ fun ConnectCardScreen(navigator: Navigator) {
     var statusMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
+    fun fail(msg: String, disconnectCard: Boolean = true) {
+        if (disconnectCard) CardManager.disconnect()
+        statusMessage = null
+        errorMessage = msg
+        isLoading = false
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ui.ParkColors.Background),
+            .background(ParkColors.Background),
         contentAlignment = Alignment.Center
     ) {
-        ui.AppCard(
+        AppCard(
             modifier = Modifier
                 .width(440.dp)
                 .padding(24.dp),
@@ -47,39 +57,39 @@ fun ConnectCardScreen(navigator: Navigator) {
                 Box(
                     modifier = Modifier
                         .size(64.dp)
-                        .background(ui.ParkColors.PrimarySoft, RoundedCornerShape(16.dp)),
+                        .background(ParkColors.PrimarySoft, RoundedCornerShape(16.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        "NFC",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ui.ParkColors.Primary
-                    )
+                    Icon(Icons.Rounded.Contactless, null, tint = ParkColors.Primary, modifier = Modifier.size(34.dp))
                 }
 
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    "Kết nối thẻ",
+                    "Kết nối thẻ thành viên",
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
-                    color = ui.ParkColors.TextPrimary,
+                    color = ParkColors.TextPrimary,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
                 Text(
-                    "Đặt thẻ lên đầu đọc và nhấn Kết nối",
+                    "Đặt thẻ lên đầu đọc và nhấn Kết nối để bắt đầu",
                     fontSize = 14.sp,
-                    color = ui.ParkColors.TextSecondary,
+                    color = ParkColors.TextSecondary,
                     modifier = Modifier.padding(bottom = 24.dp)
                 )
 
-                ui.StatusBanner(statusMessage)
-                ui.StatusBanner(errorMessage, isError = true)
+                StatusBanner(statusMessage)
+                StatusBanner(errorMessage, isError = true)
                 if (statusMessage != null || errorMessage != null) Spacer(Modifier.height(16.dp))
 
-                Button(
+                PrimaryButton(
+                    text = if (isLoading) "Đang xác thực..." else "Kết nối thẻ",
+                    leadingIcon = Icons.Rounded.Contactless,
+                    enabled = !isLoading,
+                    isLoading = isLoading,
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         scope.launch {
                             isLoading = true
@@ -87,198 +97,111 @@ fun ConnectCardScreen(navigator: Navigator) {
                             statusMessage = null
 
                             try {
-                                // Bước 1: Kết nối vật lý với thẻ
-                                statusMessage = " Đang kết nối với thẻ..."
-                                val connectSuccess = withContext(Dispatchers.IO) {
-                                    CardManager.connect()
-                                }
-
+                                statusMessage = "Đang kết nối với đầu đọc thẻ..."
+                                val connectSuccess = withContext(Dispatchers.IO) { CardManager.connect() }
                                 if (!connectSuccess) {
-                                    errorMessage = CardManager.lastErrorMessage ?: "Không thể kết nối với thẻ. Vui lòng kiểm tra lại."
-                                    isLoading = false
+                                    fail(CardManager.lastErrorMessage ?: "Không thể kết nối với thẻ. Vui lòng kiểm tra đầu đọc.", disconnectCard = false)
                                     return@launch
                                 }
 
-                                // Bước 2: Kiểm tra thẻ trắng (chưa có dữ liệu)
-                                statusMessage = " Đang kiểm tra thẻ..."
-                                val isCardEmpty = withContext(Dispatchers.IO) {
-                                    try {
-                                        CardManager.isCardEmpty()
-                                    } catch (e: Exception) {
-                                        false
-                                    }
-                                }
-
+                                statusMessage = "Đang kiểm tra trạng thái phôi thẻ..."
+                                val isCardEmpty = withContext(Dispatchers.IO) { CardManager.isCardEmpty() }
                                 if (isCardEmpty) {
-                                    withContext(Dispatchers.Main) {
-                                        CardManager.disconnect()
-                                    }
-                                    errorMessage = "⚠ Thẻ chưa được kích hoạt!\nVui lòng liên hệ quản trị viên."
-                                    isLoading = false
+                                    fail("Thẻ chưa được kích hoạt! Vui lòng liên hệ quản trị viên để cấp thẻ.")
                                     return@launch
                                 }
 
-                                // Bước 3: Xác thực System Secret
-                                statusMessage = " Đang xác thực System Secret..."
-                                val isSecretVerified = withContext(Dispatchers.IO) {
-                                    try {
-                                        CardManager.verifySystemSecret()
-                                    } catch (e: Exception) {
-                                        false
-                                    }
-                                }
-
+                                statusMessage = "Đang xác thực khóa hệ thống..."
+                                val isSecretVerified = withContext(Dispatchers.IO) { CardManager.verifySystemSecret() }
                                 if (!isSecretVerified) {
-                                    withContext(Dispatchers.Main) {
-                                        CardManager.disconnect()
-                                    }
-                                    errorMessage = " Thẻ không hợp lệ!\nKhông thể xác thực thẻ này."
-                                    isLoading = false
+                                    fail("Thẻ không hợp lệ hoặc không thuộc hệ thống!")
                                     return@launch
                                 }
 
-                                // Bước 4: Lấy Card ID từ thẻ
-                                statusMessage = " Đang lấy thông tin thẻ..."
-                                val cardId = withContext(Dispatchers.IO) {
-                                    try {
-                                        CardManager.getDatabaseId()
-                                    } catch (e: Exception) {
-                                        null
-                                    }
-                                }
-
-                                if (cardId == null) {
-                                    withContext(Dispatchers.Main) {
-                                        CardManager.disconnect()
-                                    }
-                                    errorMessage = " Không thể lấy ID thẻ!"
-                                    isLoading = false
-                                    return@launch
-                                }
-
-                                // Kiểm tra trạng thái thẻ & PIN tries trước khi cho vào màn đăng nhập
+                                statusMessage = "Đang đọc mã định danh thẻ..."
+                                val cardId = withContext(Dispatchers.IO) { CardManager.getDatabaseId() }.trim()
                                 val cardIdInt = cardId.toIntOrNull()
-                                if (cardIdInt != null) {
-                                    val pinBlocked = withContext(Dispatchers.IO) {
-                                        runCatching { CardManager.isCardBlocked() }.getOrDefault(false)
-                                    }
-                                    if (pinBlocked) {
-                                        withContext(Dispatchers.IO) {
-                                            RetrofitInstance.cardRepository.markPinLocked(cardIdInt)
-                                        }
-                                    }
-                                    val statusRes = withContext(Dispatchers.IO) {
-                                        RetrofitInstance.cardRepository.getCardStatus(cardIdInt).getOrNull()
-                                    }
-                                    if (statusRes != null && statusRes.status != "ACTIVE") {
-                                        withContext(Dispatchers.Main) {
-                                            CardManager.disconnect()
-                                        }
-                                        val reason = statusRes.lockReason?.takeIf { it.isNotBlank() } ?: "Thẻ đang bị khóa"
-                                        errorMessage = "🔒 Thẻ #$cardIdInt đã bị khóa!\nLý do: $reason\nVui lòng liên hệ quầy Quản trị viên."
-                                        isLoading = false
-                                        return@launch
-                                    }
-                                }
-
-                                // Bước 5: Tạo message để ký (format: "auth:cardId:timestamp")
-                                statusMessage = "✍ Đang xác thực chữ ký..."
-                                val timestamp = System.currentTimeMillis()
-                                val message = "auth:$cardId:$timestamp"
-                                val messageBytes = message.toByteArray(Charsets.UTF_8)
-
-                                // Bước 6: Ký message bằng Private Key trên thẻ
-                                val signatureBytes = withContext(Dispatchers.IO) {
-                                    try {
-                                        CardManager.signDataWithCard(messageBytes)
-                                    } catch (e: Exception) {
-                                        null
-                                    }
-                                }
-
-                                if (signatureBytes == null) {
-                                    withContext(Dispatchers.Main) {
-                                        CardManager.disconnect()
-                                    }
-                                    errorMessage = " Không thể tạo chữ ký!"
-                                    isLoading = false
+                                if (cardIdInt == null) {
+                                    fail("Không đọc được ID hợp lệ từ chip thẻ!")
                                     return@launch
                                 }
 
-                                // Bước 7: Gửi lên Backend để xác thực RSA
-                                statusMessage = " Đang xác thực với máy chủ..."
-                                val authResponse = withContext(Dispatchers.IO) {
-                                    try {
-                                        val messageBase64 = Base64.getEncoder().encodeToString(messageBytes)
-                                        val signatureBase64 = Base64.getEncoder().encodeToString(signatureBytes)
+                                // Kiểm tra khóa PIN trên chip & đồng bộ trạng thái DB
+                                val pinBlocked = withContext(Dispatchers.IO) {
+                                    runCatching { CardManager.isCardBlocked() }.getOrDefault(false)
+                                }
+                                if (pinBlocked) {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val (mB64, sB64) = CardManager.signPinLocked(cardIdInt)
+                                            RetrofitInstance.cardRepository.markPinLocked(cardIdInt, mB64, sB64)
+                                        }
+                                    }
+                                    fail("Thẻ #$cardIdInt đã bị khóa do nhập sai PIN quá 3 lần! Vui lòng liên hệ quầy Quản trị viên.")
+                                    return@launch
+                                }
 
+                                val statusResult = withContext(Dispatchers.IO) {
+                                    RetrofitInstance.cardRepository.getCardStatus(cardIdInt)
+                                }
+                                val statusRes = statusResult.getOrNull()
+                                if (statusRes != null && statusRes.status != "ACTIVE") {
+                                    val reason = statusRes.lockReason?.takeIf { it.isNotBlank() } ?: "Thẻ đang bị khóa"
+                                    fail("Thẻ #$cardIdInt đang bị khóa! Lý do: $reason. Vui lòng liên hệ quầy Quản trị viên.")
+                                    return@launch
+                                }
+
+                                // Ký challenge RSA 1024-bit từ chip (INS 0x12)
+                                statusMessage = "Đang xác thực thẻ..."
+                                val messageBytes = "auth:$cardId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                                val signatureBytes = withContext(Dispatchers.IO) {
+                                    CardManager.signDataWithCard(messageBytes)
+                                }
+
+                                statusMessage = "Đang xác nhận với hệ thống..."
+                                val authResult = withContext(Dispatchers.IO) {
+                                    runCatching {
                                         RetrofitInstance.cardRepository.verifyCardAuth(
                                             cardId = cardId,
-                                            message = messageBase64,
-                                            signature = signatureBase64
+                                            message = Base64.getEncoder().encodeToString(messageBytes),
+                                            signature = Base64.getEncoder().encodeToString(signatureBytes)
                                         )
-                                    } catch (e: Exception) {
-                                        println("Backend auth error: ${e.message}")
-                                        e.printStackTrace()
-                                        null
                                     }
                                 }
 
-                                if (authResponse == null || !authResponse.success) {
-                                    withContext(Dispatchers.Main) {
-                                        CardManager.disconnect()
+                                val authResponse = authResult.getOrNull()
+                                if (authResponse == null) {
+                                    val err = authResult.exceptionOrNull()?.message.orEmpty()
+                                    val friendly = if (err.contains("Connection refused", true) || err.contains("ConnectException", true)) {
+                                        "Không thể kết nối máy chủ! Vui lòng thử lại sau."
+                                    } else {
+                                        "Xác thực thẻ thất bại: Thẻ chưa đăng ký trên hệ thống hoặc máy chủ từ chối."
                                     }
-                                    errorMessage = "🚫 THẺ GIẢ!\nChữ ký không hợp lệ."
-                                    isLoading = false
+                                    fail(friendly)
                                     return@launch
                                 }
 
-                                // ✅ CASE: Thẻ hợp lệ, chữ ký đúng → Cho vào
-                                statusMessage = "✅ Xác thực thành công!"
-                                kotlinx.coroutines.delay(800)
-                                navigator.navigateTo(Screen.Login)
+                                if (!authResponse.success) {
+                                    val detail = if (authResponse.status != null && authResponse.status != "ACTIVE") {
+                                        "Thẻ #$cardIdInt đang bị khóa: ${authResponse.lockReason ?: authResponse.message}"
+                                    } else {
+                                        "Xác thực thẻ thất bại: ${authResponse.message}"
+                                    }
+                                    fail(detail)
+                                    return@launch
+                                }
 
+                                statusMessage = "Xác thực thẻ #$cardIdInt thành công!"
+                                delay(500)
+                                navigator.navigateTo(Screen.Login)
                             } catch (e: Exception) {
-                                errorMessage = "Lỗi: ${e.message}"
-                                e.printStackTrace()
+                                fail("Lỗi kết nối thẻ: ${CardManager.formatCardError(e)}")
                             } finally {
                                 isLoading = false
                             }
                         }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        backgroundColor = Color(0xFF6366F1)
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    enabled = !isLoading
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = Color.White,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            "Đang xác thực...",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    } else {
-                        Text(
-                            "Kết nối",
-                            color = Color.White,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
+                )
             }
         }
     }
