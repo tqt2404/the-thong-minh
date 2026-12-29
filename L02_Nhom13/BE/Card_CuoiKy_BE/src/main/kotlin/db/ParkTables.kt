@@ -4,6 +4,7 @@ import com.example.model.*
 
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.dao.id.IntIdTable
+import org.jetbrains.exposed.sql.ReferenceOption
 import org.jetbrains.exposed.sql.Table
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.javatime.datetime
@@ -17,6 +18,8 @@ object GamesTable : IntIdTable("games") {
 
 object CardLogsTable : IntIdTable("card_logs") {
     val cardId = integer("card_id").references(CardTable.id)
+    val gameId = integer("game_id").references(GamesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val adminId = varchar("admin_id", 36).references(AdminTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
     val actionType = varchar("action_type", 20)
     val detail = varchar("detail", 255)
     val amount = long("amount")
@@ -59,10 +62,14 @@ fun insertCardLog(
     actionType: String,
     detail: String,
     amount: Long,
-    balanceAfter: Long
+    balanceAfter: Long,
+    gameId: Int? = null,
+    adminId: String? = null
 ) {
     CardLogsTable.insert {
         it[CardLogsTable.cardId] = cardId
+        it[CardLogsTable.gameId] = gameId
+        it[CardLogsTable.adminId] = adminId
         it[CardLogsTable.actionType] = actionType
         it[CardLogsTable.detail] = detail
         it[CardLogsTable.amount] = amount

@@ -3,6 +3,8 @@ package com.example.db
 import com.example.model.*
 
 import org.jetbrains.exposed.dao.id.IntIdTable
+import org.jetbrains.exposed.sql.javatime.CurrentDateTime
+import org.jetbrains.exposed.sql.javatime.datetime
 
 object CardTable : IntIdTable("cards") {
     val publicKey = text("public_key").nullable()
@@ -15,4 +17,5 @@ object CardTable : IntIdTable("cards") {
     val lockReason = varchar("lock_reason", 255).nullable()
     val mustChangePin = bool("must_change_pin").default(true)
     val avatar = mediumText("avatar").nullable()
+    val createdAt = datetime("created_at").defaultExpression(CurrentDateTime)
 }

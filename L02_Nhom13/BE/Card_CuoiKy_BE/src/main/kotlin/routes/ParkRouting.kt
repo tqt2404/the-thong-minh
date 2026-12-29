@@ -469,7 +469,8 @@ fun Route.parkRoutes() {
                 actionType = "GAME_PLAY",
                 detail = "Chơi: ${gameRow[GamesTable.name]}",
                 amount = price,
-                balanceAfter = newBalance
+                balanceAfter = newBalance,
+                gameId = gameId
             )
 
             Pair(HttpStatusCode.OK, PlayGameResponse(true, "Chơi ${gameRow[GamesTable.name]} thành công!", newBalance))
@@ -515,15 +516,20 @@ fun Route.parkRoutes() {
                     .filter { it[CardLogsTable.actionType] in listOf("GATE_ENTRY", "MONTHLY_PASS", "GAME_PLAY") }
                     .sumOf { it[CardLogsTable.amount] }
 
-                val gameLogsByDetail = allLogs
-                    .filter { it[CardLogsTable.actionType] == "GAME_PLAY" }
+                val gamePlayLogs = allLogs.filter { it[CardLogsTable.actionType] == "GAME_PLAY" }
+                val gameLogsById = gamePlayLogs
+                    .filter { it[CardLogsTable.gameId] != null }
+                    .groupBy { it[CardLogsTable.gameId]!! }
+                val legacyLogsByName = gamePlayLogs
+                    .filter { it[CardLogsTable.gameId] == null }
                     .groupBy { it[CardLogsTable.detail].removePrefix("Chơi: ").trim() }
 
                 val gameStats = GamesTable.selectAll().orderBy(GamesTable.id, SortOrder.ASC).map { g ->
+                    val gId = g[GamesTable.id].value
                     val gName = g[GamesTable.name]
-                    val matched = gameLogsByDetail[gName].orEmpty()
+                    val matched = gameLogsById[gId].orEmpty() + legacyLogsByName[gName].orEmpty()
                     GameStatDTO(
-                        gameId = g[GamesTable.id].value,
+                        gameId = gId,
                         name = gName,
                         status = g[GamesTable.status],
                         pricePerTurn = g[GamesTable.pricePerTurn],

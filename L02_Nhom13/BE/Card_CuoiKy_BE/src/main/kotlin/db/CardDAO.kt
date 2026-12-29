@@ -26,6 +26,7 @@ object CardDAO {
             it[publicKey] = null
             it[status] = "ACTIVE"
             it[mustChangePin] = true
+            it[createdAt] = java.time.LocalDateTime.now()
         }.value
     }
 
@@ -66,7 +67,8 @@ object CardDAO {
         fullName: String?,
         phoneNumber: String?,
         expiredDate: String?,
-        mustChangePin: Boolean?
+        mustChangePin: Boolean?,
+        adminId: String? = null
     ): Boolean = transaction {
         if (fullName == null && phoneNumber == null && expiredDate == null && mustChangePin == null) {
             return@transaction false
@@ -82,7 +84,7 @@ object CardDAO {
             if (mustChangePin != null) it[CardTable.mustChangePin] = mustChangePin
         } > 0
         if (updated && !expiredDate.isNullOrBlank() && expiredDate != "-" && expiredDate != oldExpired) {
-            insertCardLog(id, "MONTHLY_PASS", "Admin gia hạn vé tháng đến $expiredDate", 0L, bal)
+            insertCardLog(id, "MONTHLY_PASS", "Admin gia hạn vé tháng đến $expiredDate", 0L, bal, adminId = adminId)
         }
         updated
     }
@@ -93,7 +95,7 @@ object CardDAO {
         CardTable.deleteWhere { CardTable.id eq id } > 0
     }
 
-    fun updateStatus(id: Int, status: String, lockReason: String?): Boolean = transaction {
+    fun updateStatus(id: Int, status: String, lockReason: String?, adminId: String? = null): Boolean = transaction {
         val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
         val updated = CardTable.update({ CardTable.id eq id }) {
             it[CardTable.status] = status
@@ -106,12 +108,12 @@ object CardDAO {
             } else {
                 "Mở khóa thẻ"
             }
-            insertCardLog(id, action, detail, 0L, existing[CardTable.balance])
+            insertCardLog(id, action, detail, 0L, existing[CardTable.balance], adminId = adminId)
         }
         updated
     }
 
-    fun unlockPin(id: Int): Boolean = transaction {
+    fun unlockPin(id: Int, adminId: String? = null): Boolean = transaction {
         val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
         val updated = CardTable.update({ CardTable.id eq id }) {
             it[status] = "ACTIVE"
@@ -119,7 +121,7 @@ object CardDAO {
             it[mustChangePin] = true
         } > 0
         if (updated) {
-            insertCardLog(id, "CARD_UNLOCK", "Admin mở khóa & đặt lại PIN mặc định", 0L, existing[CardTable.balance])
+            insertCardLog(id, "CARD_UNLOCK", "Admin mở khóa & đặt lại PIN mặc định", 0L, existing[CardTable.balance], adminId = adminId)
         }
         updated
     }

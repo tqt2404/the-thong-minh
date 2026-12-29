@@ -149,7 +149,8 @@ fun Route.cardRoutes() {
                 fullName = req.fullName?.trim(),
                 phoneNumber = req.phoneNumber,
                 expiredDate = req.expiredDate,
-                mustChangePin = req.mustChangePin
+                mustChangePin = req.mustChangePin,
+                adminId = call.adminJwtId()
             )
             if (ok) call.respond(mapOf("success" to true))
             else call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
@@ -200,7 +201,7 @@ fun Route.cardRoutes() {
             if (req.status !in listOf("ACTIVE", "LOCKED")) {
                 return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid status (ACTIVE or LOCKED)"))
             }
-            val ok = CardDAO.updateStatus(id, req.status, req.lockReason)
+            val ok = CardDAO.updateStatus(id, req.status, req.lockReason, adminId = call.adminJwtId())
             if (ok) call.respond(mapOf("success" to true))
             else call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
         }
@@ -211,7 +212,7 @@ fun Route.cardRoutes() {
             }
             val id = call.intIdParam()
                 ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
-            val ok = CardDAO.unlockPin(id)
+            val ok = CardDAO.unlockPin(id, adminId = call.adminJwtId())
             if (ok) call.respond(mapOf("success" to true))
             else call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
         }
@@ -245,6 +246,7 @@ fun Route.cardRoutes() {
             }
             println("[RSA] TOPUP Card #$id verified OK (${req.amount} VND)")
 
+            val currentAdminId = call.adminJwtId()
             val newBal = transaction {
                 val row = CardTable.select { CardTable.id eq id }.singleOrNull()
                     ?: return@transaction null
@@ -252,7 +254,7 @@ fun Route.cardRoutes() {
                 CardTable.update({ CardTable.id eq id }) {
                     it[balance] = updatedBalance
                 }
-                insertCardLog(id, "TOPUP", "Nạp tiền tại quầy", req.amount, updatedBalance)
+                insertCardLog(id, "TOPUP", "Nạp tiền tại quầy", req.amount, updatedBalance, adminId = currentAdminId)
                 updatedBalance
             }
 

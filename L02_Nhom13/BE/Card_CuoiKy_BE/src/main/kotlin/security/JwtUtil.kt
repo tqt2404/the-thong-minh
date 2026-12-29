@@ -12,6 +12,7 @@ object JwtUtil {
         return JWT.create()
             .withAudience(JwtConfig.audience)
             .withIssuer(JwtConfig.issuer)
+            .withClaim("adminId", admin.id)
             .withClaim("username", admin.username)
             .withClaim("role", admin.role)
             .withClaim("permissions", admin.permissions) // Nếu là List<String>, sẽ thành JSON array
