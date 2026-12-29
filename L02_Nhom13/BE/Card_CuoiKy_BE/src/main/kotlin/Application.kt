@@ -10,6 +10,8 @@ import org.jetbrains.exposed.sql.SchemaUtils
 import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.transactions.transaction
+import java.time.LocalDateTime
+import java.util.UUID
 
 fun main(args: Array<String>) {
     io.ktor.server.netty.EngineMain.main(args)
@@ -26,6 +28,7 @@ fun Application.module() {
             CardLogsTable,
             PaymentOrdersTable
         )
+        seedDefaultAdminIfEmpty()
         seedDefaultGamesIfEmpty()
     }
     configureHTTP()
@@ -33,6 +36,21 @@ fun Application.module() {
     configureJwtAuth()
     configureMonitoring()
     configureRouting()
+}
+
+private fun seedDefaultAdminIfEmpty() {
+    if (!AdminTable.selectAll().empty()) return
+    val defaultUser = System.getenv("DEFAULT_ADMIN_USERNAME")?.takeIf { it.isNotBlank() } ?: "admin"
+    val defaultPass = System.getenv("DEFAULT_ADMIN_PASSWORD")?.takeIf { it.isNotBlank() } ?: "admin"
+    AdminTable.insert {
+        it[id] = UUID.randomUUID().toString()
+        it[username] = defaultUser
+        it[passwordHash] = PasswordUtil.hash(defaultPass)
+        it[role] = "admin"
+        it[permissions] = "[]"
+        it[createdAt] = LocalDateTime.now()
+    }
+    println("[SEED] Created default admin account: '$defaultUser' (please change password after first login)")
 }
 
 private fun seedDefaultGamesIfEmpty() {

@@ -116,7 +116,7 @@ fun EntryExitTab(repository: CardRepository) {
             successMessage = null
             try {
                 if (mustChangePin) {
-                    errorMessage = "Thẻ mới đang dùng PIN mặc định 123456. Vui lòng chuyển sang tab 'Đăng nhập' để đổi PIN trước."
+                    errorMessage = "Thẻ đang dùng PIN mặc định 123456. Vui lòng chuyển sang tab 'Đăng nhập' để đổi PIN trước."
                     return@launch
                 }
                 val blocked = withContext(Dispatchers.IO) { CardManager.isCardBlocked() }
@@ -414,7 +414,7 @@ fun EntryExitTab(repository: CardRepository) {
 
             if (mustChangePin) {
                 StatusBanner(
-                    "Thẻ mới đang dùng PIN mặc định 123456. Vui lòng chuyển sang tab 'Đăng nhập' để đổi mã PIN trước khi vào cổng.",
+                    "Thẻ đang dùng PIN mặc định 123456. Vui lòng chuyển sang tab 'Đăng nhập' để đổi mã PIN trước khi vào cổng.",
                     isWarning = true
                 )
                 Spacer(Modifier.height(14.dp))

@@ -31,6 +31,7 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
     var isChecking by remember { mutableStateOf(true) }
     var isProcessing by remember { mutableStateOf(false) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }
+    var isActive by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var successText by remember { mutableStateOf<String?>(null) }
     var showConfirmDialog by remember { mutableStateOf(false) }
@@ -49,6 +50,10 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
                     card.basicChannel.transmit(CommandAPDU(0x00, 0x05, 0x00, 0x00))
                 }
                 noInfoOnCard = resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }
+                if (noInfoOnCard == false) {
+                    isActive = withContext(Dispatchers.IO) { runCatching { CardManager.getDatabaseId().toIntOrNull() }.getOrNull() }
+                        ?.let { repository.getCardStatus(it).getOrNull()?.status == "ACTIVE" } == true
+                }
             }
         } catch (e: Exception) {
             errorText = "Lỗi đọc thẻ: ${CardManager.formatCardError(e)}"
@@ -112,14 +117,8 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
             onDismissRequest = { showConfirmDialog = false },
             backgroundColor = ParkColors.Surface,
             shape = RoundedCornerShape(14.dp),
-            title = { Text("Xác nhận mở khóa & cấp lại PIN", fontWeight = FontWeight.Bold, color = ParkColors.TextPrimary) },
-            text = {
-                Text(
-                    "Thao tác này sẽ khôi phục 3 lần thử PIN và đặt lại mã PIN về mặc định 123456. Toàn bộ thông tin cá nhân, ảnh và số dư trên thẻ vẫn được giữ nguyên. Tiếp tục?",
-                    fontSize = 13.sp,
-                    color = ParkColors.TextSecondary
-                )
-            },
+            title = { Text(if (isActive) "Cảnh báo: Thẻ đang hoạt động" else "Xác nhận mở khóa & cấp lại PIN", fontWeight = FontWeight.Bold, color = if (isActive) ParkColors.Warning else ParkColors.TextPrimary) },
+            text = { Text(if (isActive) "Thẻ đang hoạt động bình thường. Tiếp tục sẽ đặt lại PIN về 123456 và bắt khách đổi PIN khi đăng nhập lại." else "Khôi phục 3 lần thử PIN và đặt lại PIN về mặc định 123456. Dữ liệu, ảnh và số dư vẫn giữ nguyên. Tiếp tục?", fontSize = 13.sp, color = ParkColors.TextSecondary) },
             confirmButton = {
                 Button(
                     onClick = {
