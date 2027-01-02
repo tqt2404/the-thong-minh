@@ -7,7 +7,7 @@ import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.serialization.json.Json
 
-object RetrofitInstance {
+object KtorApiClient {
     private const val BASE_URL = "http://localhost:8080"
 
     val client = HttpClient(CIO) {

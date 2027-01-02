@@ -21,7 +21,7 @@ object CardDAO {
         mustChangePin = this[CardTable.mustChangePin]
     )
 
-    fun createCard(): Int = transaction {
+    fun createDraftCard(): Int = transaction {
         CardTable.insertAndGetId {
             it[publicKey] = null
             it[status] = "ACTIVE"
@@ -30,7 +30,7 @@ object CardDAO {
         }.value
     }
 
-    fun updatePublicKey(id: Int, publicKey: String): Boolean = transaction {
+    fun bindInitialPublicKey(id: Int, publicKey: String): Boolean = transaction {
         CardTable.update({ (CardTable.id eq id) and CardTable.publicKey.isNull() }) {
             it[CardTable.publicKey] = publicKey
         } > 0
@@ -113,7 +113,7 @@ object CardDAO {
         updated
     }
 
-    fun unlockPin(id: Int, adminId: String? = null): Boolean = transaction {
+    fun unlockCardAndRequirePinChange(id: Int, adminId: String? = null): Boolean = transaction {
         val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
         val updated = CardTable.update({ CardTable.id eq id }) {
             it[status] = "ACTIVE"
@@ -138,7 +138,7 @@ object CardDAO {
             .singleOrNull()
     }
 
-    fun markPinChanged(id: Int): Boolean = transaction {
+    fun clearMustChangePin(id: Int): Boolean = transaction {
         val existing = CardTable.select { CardTable.id eq id }.singleOrNull() ?: return@transaction false
         val updated = CardTable.update({ CardTable.id eq id }) {
             it[mustChangePin] = false

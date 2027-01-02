@@ -30,7 +30,7 @@ class CreateCardViewModel(
             var createdCardId: Int? = null
             var chipInitialized = false
             try {
-                if (!CardManager.isCardEmpty()) {
+                if (!CardManager.isCardBlank()) {
                     throw Exception("Thẻ hiện tại đã có dữ liệu! Vui lòng sử dụng phôi thẻ trắng.")
                 }
 

@@ -4,29 +4,26 @@ import Navigator
 import Screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import viewmodel.LoginScreenModel
+import viewmodel.LoginViewModel
 
 @Composable
 fun LoginScreen(
-    screenModel: LoginScreenModel,
+    viewModel: LoginViewModel,
     navigator: Navigator
 ) {
-    val loginState by screenModel.loginState.collectAsState()
+    val loginState by viewModel.loginState.collectAsState()
     var passwordVisible by remember { mutableStateOf(false) }
 
     Box(
@@ -90,11 +87,11 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     OutlinedTextField(
-                        value = screenModel.username,
-                        onValueChange = { screenModel.username = it },
+                        value = viewModel.username,
+                        onValueChange = { viewModel.username = it },
                         label = { Text("Tên đăng nhập") },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ui.lightTextFieldColors(),
+                        colors = ui.darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         singleLine = true
                     )
@@ -102,8 +99,8 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     OutlinedTextField(
-                        value = screenModel.password,
-                        onValueChange = { screenModel.password = it },
+                        value = viewModel.password,
+                        onValueChange = { viewModel.password = it },
                         label = { Text("Mật khẩu") },
                         trailingIcon = {
                             TextButton(onClick = { passwordVisible = !passwordVisible }) {
@@ -116,7 +113,7 @@ fun LoginScreen(
                         },
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ui.lightTextFieldColors(),
+                        colors = ui.darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         singleLine = true
                     )
@@ -124,7 +121,7 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Button(
-                        onClick = { screenModel.login() },
+                        onClick = { viewModel.login() },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp),

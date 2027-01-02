@@ -38,7 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
 import ui.ParkColors
-import util.formatVnAmount
+import utils.formatVnAmount
 import java.util.Base64
 
 @Composable
@@ -122,7 +122,7 @@ fun CardListScreen(repository: CardRepository) {
                         true
                     } else false
                 },
-                colors = ui.lightTextFieldColors(),
+                colors = ui.darkTextFieldColors(),
                 shape = RoundedCornerShape(10.dp),
                 singleLine = true
             )
@@ -305,7 +305,7 @@ fun CardListScreen(repository: CardRepository) {
                         onValueChange = { if (it.length <= 200) lockReasonInput = it },
                         placeholder = { Text("VD: Khách báo mất thẻ / Khóa tạm thời") },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ui.lightTextFieldColors(),
+                        colors = ui.darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         singleLine = true
                     )

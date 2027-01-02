@@ -1,9 +1,8 @@
 package data.repository
 
 import data.api.*
-import data.api.RetrofitInstance.cardApi
-import data.model.SignSensitiveOperationRequest
-import data.model.SignSensitiveOperationResponse
+import data.model.AuthorizeAdminChipCommandRequest
+import data.model.AuthorizeAdminChipCommandResponse
 import utils.AuthPrefs
 
 class CardRepository(private val api: CardApi) {
@@ -129,7 +128,7 @@ class CardRepository(private val api: CardApi) {
         else throw Exception(resp.errorBody()?.string() ?: "Lỗi tải thống kê")
     }
 
-    suspend fun signSensitiveOperation(token: String, req: SignSensitiveOperationRequest): SignSensitiveOperationResponse {
-        return cardApi.signSensitiveOperation("Bearer $token", req)
+    suspend fun requestBackendSignedChipCommand(req: AuthorizeAdminChipCommandRequest): AuthorizeAdminChipCommandResponse {
+        return api.requestBackendSignedChipCommand(authHeader(), req)
     }
 }

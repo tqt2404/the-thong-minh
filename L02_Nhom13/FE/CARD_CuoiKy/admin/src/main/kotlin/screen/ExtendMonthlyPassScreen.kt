@@ -1,8 +1,5 @@
 package screen
 
-import Navigator
-import Screen
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
@@ -16,13 +13,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import component.DatePickerDialog
-import data.model.SignSensitiveOperationRequest
+import data.model.AuthorizeAdminChipCommandRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.*
-import utils.AuthPrefs
 import utils.CardManager
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -30,7 +26,7 @@ import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
+fun ExtendMonthlyPassScreen(repository: CardRepository) {
     var expiredDate by remember { mutableStateOf("") }
     var showDatePicker by remember { mutableStateOf(false) }
     var isChecking by remember { mutableStateOf(true) }
@@ -74,7 +70,7 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
         )
     }
 
-    val doUpdateExpired: () -> Unit = {
+    val doExtendMonthlyPass: () -> Unit = {
         scope.launch {
             errorText = null
             successText = null
@@ -87,38 +83,34 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
             try {
                 val parsed = LocalDate.parse(expiredDate.trim(), vnFormatter)
                 val isoDate = parsed.format(DateTimeFormatter.ISO_LOCAL_DATE)
-                val token = AuthPrefs.getToken()
 
                 val dbId = withContext(Dispatchers.IO) {
-                    if (!CardManager.verifySystemSecret()) {
+                    if (!CardManager.unlockMasterKeyWithAdminSecret()) {
                         throw Exception("Không thể xác thực thẻ với hệ thống")
                     }
-                    val id = CardManager.getDatabaseId().toIntOrNull()
+                    val id = CardManager.readCardIdFromChip().toIntOrNull()
                         ?: throw Exception("Không đọc được ID thẻ từ chip")
 
-                    // Xác thực RSA 2 chiều: thẻ ký INS 0x12 -> Backend verify & ký lệnh
-                    val cardMsgBytes = "update_expired:$id:$isoDate:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-                    val cardSigBytes = CardManager.signDataWithCard(cardMsgBytes)
-                    val msgB64 = Base64.getEncoder().encodeToString(cardMsgBytes)
-                    val sigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
+                    // Thẻ ký thách thức RSA-1024 (INS 0x12) để Backend xác thực đúng thẻ vật lý trước khi gia hạn
+                    val cardChallengeBytes = "update_expired:$id:$isoDate:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                    val cardSigBytes = CardManager.signChallengeWithCardRsa(cardChallengeBytes)
+                    val cardMsgB64 = Base64.getEncoder().encodeToString(cardChallengeBytes)
+                    val cardSigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
 
                     val dataJson = """{"newExpired":"$isoDate"}"""
-                    val response = repository.signSensitiveOperation(
-                        token,
-                        SignSensitiveOperationRequest(
+                    repository.requestBackendSignedChipCommand(
+                        AuthorizeAdminChipCommandRequest(
                             operation = "update_expired",
                             data = dataJson,
                             cardId = id,
-                            cardMessage = msgB64,
-                            cardSignature = sigB64
+                            cardMessage = cardMsgB64,
+                            cardSignature = cardSigB64
                         )
                     )
-                    val messageBytes = Base64.getDecoder().decode(response.message)
-                    val sigBytes = Base64.getDecoder().decode(response.signature)
 
-                    // Chốt DB trước, thành công mới ghi xuống chip
+                    // Cập nhật DB trước, thành công mới ghi hạn vé tháng xuống chip (INS 0x08 dựa trên phiên Admin Secret)
                     repository.updateProfile(id = id, expiredDate = isoDate).getOrThrow()
-                    CardManager.updateExpiredOnCard(messageBytes, sigBytes, isoDate)
+                    CardManager.writeMonthlyPassExpiryToCard(isoDate)
                     id
                 }
 
@@ -135,8 +127,6 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
     FeatureScreenTemplate(
         title = "Gia hạn vé tháng",
         description = "Gia hạn thời hạn sử dụng vé tháng cho thẻ khách hàng",
-        onBack = { navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = ParkColors.Primary,
         content = {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -160,7 +150,7 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
                                 label = { Text("Ngày hết hạn (DD/MM/YYYY)") },
                                 placeholder = { Text("VD: 31/12/2027") },
                                 modifier = Modifier.weight(1f),
-                                colors = lightTextFieldColors(),
+                                colors = darkTextFieldColors(),
                                 shape = RoundedCornerShape(10.dp),
                                 singleLine = true,
                                 enabled = !isProcessing
@@ -196,7 +186,7 @@ fun UpdateExpiredScreen(navigator: Navigator, repository: CardRepository) {
 
                         PrimaryButton(
                             text = if (isProcessing) "Đang gia hạn..." else "Cập nhật hạn thẻ",
-                            onClick = doUpdateExpired,
+                            onClick = doExtendMonthlyPass,
                             enabled = !isProcessing && expiredDate.isNotBlank() && noInfoOnCard == false,
                             isLoading = isProcessing,
                             leadingIcon = Icons.Rounded.EventAvailable,

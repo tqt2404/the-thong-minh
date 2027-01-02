@@ -1,6 +1,5 @@
 package screen
 
-import Navigator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,13 +39,13 @@ import java.time.format.DateTimeFormatter
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun ViewInfoScreen(navigator: Navigator) {
+fun MemberInfoScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }
 
     var dbId by remember { mutableStateOf("") }
-    var idCard by remember { mutableStateOf("") }
+    var citizenId by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
     var dob by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
@@ -72,7 +71,7 @@ fun ViewInfoScreen(navigator: Navigator) {
             fields.add(value)
             pos += 1 + len
         }
-        val keys = listOf("idCard", "fullName", "dob", "address", "phone", "balance", "expired")
+        val keys = listOf("citizenId", "fullName", "dob", "address", "phone", "balance", "expired")
         val safeFields = if (fields.size >= keys.size) fields else fields + List(keys.size - fields.size) { "" }
         return keys.zip(safeFields).toMap()
     }
@@ -102,7 +101,7 @@ fun ViewInfoScreen(navigator: Navigator) {
                     return@withContext null
                 }
                 val avatarResp = card.basicChannel.transmit(CommandAPDU(0x00, 0x11, 0x00, 0x00))
-                val idStr = runCatching { CardManager.getDatabaseId() }.getOrDefault("")
+                val idStr = runCatching { CardManager.readCardIdFromChip() }.getOrDefault("")
                 val entryPair = runCatching { CardManager.getEntryState() }.getOrDefault(Pair(false, 0L))
                 Triple(infoResp.data, avatarResp, Pair(idStr, entryPair))
             }
@@ -112,7 +111,7 @@ fun ViewInfoScreen(navigator: Navigator) {
             } else {
                 noInfoOnCard = false
                 val cardInfo = parseCardInfo(result.first)
-                idCard = cardInfo["idCard"].orEmpty()
+                citizenId = cardInfo["citizenId"].orEmpty()
                 fullName = cardInfo["fullName"].orEmpty()
                 dob = cardInfo["dob"].orEmpty()
                 address = cardInfo["address"].orEmpty()
@@ -205,7 +204,7 @@ fun ViewInfoScreen(navigator: Navigator) {
                                 Text(
                                     buildString {
                                         if (dbId.isNotBlank()) append("Thẻ #$dbId • ")
-                                        append("CCCD: ${idCard.ifEmpty { "---" }}")
+                                        append("CCCD: ${citizenId.ifEmpty { "---" }}")
                                     },
                                     fontSize = 13.sp,
                                     color = ParkColors.TextSecondary
@@ -231,7 +230,7 @@ fun ViewInfoScreen(navigator: Navigator) {
 
                     Divider(color = ParkColors.Border, modifier = Modifier.padding(bottom = 8.dp))
 
-                    InfoRow("Số CCCD", idCard.ifEmpty { "Chưa có dữ liệu" })
+                    InfoRow("Số CCCD", citizenId.ifEmpty { "Chưa có dữ liệu" })
                     InfoRow("Họ và tên", fullName.ifEmpty { "Chưa có dữ liệu" })
                     InfoRow("Ngày sinh", dob.ifEmpty { "Chưa có dữ liệu" })
                     InfoRow("Địa chỉ", address.ifEmpty { "Chưa có dữ liệu" })

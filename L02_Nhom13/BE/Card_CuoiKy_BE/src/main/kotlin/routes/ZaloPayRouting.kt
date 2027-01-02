@@ -1,7 +1,6 @@
 package com.example.routes
 
 import com.example.db.*
-import com.example.model.*
 import com.example.security.*
 
 import io.ktor.client.*
@@ -92,7 +91,7 @@ private fun loadZaloPayConfig(config: ApplicationConfig): ZaloPayConfig {
     )
 }
 
-private fun zaloHmacSha256(data: String, key: String): String {
+private fun hmacSha256Hex(data: String, key: String): String {
     val mac = Mac.getInstance("HmacSHA256")
     mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
     return mac.doFinal(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
@@ -119,7 +118,7 @@ private suspend fun queryZaloPayAndSyncStatus(cfg: ZaloPayConfig, orderId: Strin
     if (currentStatus == "PENDING") {
         try {
             val rawMac = "${cfg.appId}|$orderId|${cfg.key1}"
-            val mac = zaloHmacSha256(rawMac, cfg.key1)
+            val mac = hmacSha256Hex(rawMac, cfg.key1)
             val bodyJson = buildJsonObject {
                 put("app_id", cfg.appId)
                 put("app_trans_id", orderId)
@@ -183,13 +182,13 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
             return@post call.respond(HttpStatusCode.BadRequest, ZaloPayCreateResponse(false, message = "Số tiền nạp phải từ 1.000 đến 50.000.000 đ"))
         }
 
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = "zalopay_create",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 4,
-            context = "ZALOPAY CREATE"
+            expectedParts = 4,
+            replayScope = "ZALOPAY CREATE"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, ZaloPayCreateResponse(false, message = verified.error))
@@ -210,7 +209,7 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
         val description = "Nap tien the cong vien #${req.cardId}"
 
         val rawMac = "${cfg.appId}|$appTransId|$appUser|${req.amount}|$appTime|$embedData|$item"
-        val mac = zaloHmacSha256(rawMac, cfg.key1)
+        val mac = hmacSha256Hex(rawMac, cfg.key1)
 
         val bodyJson = buildJsonObject {
             put("app_id", cfg.appId)
@@ -303,13 +302,13 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
 
     post("/payment/zalopay/confirm") {
         val req = call.receive<ZaloPayConfirmRequest>()
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = "zalopay_confirm",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 4,
-            context = "ZALOPAY CONFIRM"
+            expectedParts = 4,
+            replayScope = "ZALOPAY CONFIRM"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, ZaloPayConfirmResponse(false, error = verified.error))
@@ -365,16 +364,16 @@ fun Route.zaloPayRoutes(appConfig: ApplicationConfig) {
 
             val formattedMoney = String.format(java.util.Locale.US, "%,d", finalBalance).replace(",", ".")
             val dataJson = """{"newMoney":"$formattedMoney đ"}"""
-            val adminMsg = buildOperationMessage(SignSensitiveOperationRequest(operation = "update_money", data = dataJson))
-            val adminSig = signWithBackendKey(adminMsg)
+            val backendCmdBytes = buildAdminChipCommandPayload(operation = "update_money", dataJson = dataJson)
+            val backendSigBytes = BackendRsaKeyUtil.signAdminCommand(backendCmdBytes)
 
             println("[RSA] ZALOPAY CONFIRM Card #${req.cardId} order=${req.orderId} ZP=$zpTransId balance=$finalBalance SIGNED update_money OK")
             Pair(
                 HttpStatusCode.OK,
                 ZaloPayConfirmResponse(
                     success = true,
-                    message = Base64.getEncoder().encodeToString(adminMsg),
-                    signature = Base64.getEncoder().encodeToString(adminSig),
+                    message = Base64.getEncoder().encodeToString(backendCmdBytes),
+                    signature = Base64.getEncoder().encodeToString(backendSigBytes),
                     balance = finalBalance,
                     gatewayTransId = zpTransId
                 )

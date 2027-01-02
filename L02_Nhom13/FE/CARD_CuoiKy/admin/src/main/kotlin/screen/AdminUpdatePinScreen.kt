@@ -1,9 +1,6 @@
 package screen
 
-import Navigator
-import Screen
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Password
@@ -13,19 +10,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.model.SignSensitiveOperationRequest
+import data.model.AuthorizeAdminChipCommandRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.*
-import utils.AuthPrefs
 import utils.CardManager
 import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
+fun AdminUpdatePinScreen(repository: CardRepository) {
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var isChecking by remember { mutableStateOf(true) }
@@ -56,7 +52,7 @@ fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
         }
     }
 
-    val doUpdatePin: () -> Unit = {
+    val doAdminUpdatePin: () -> Unit = {
         scope.launch {
             errorText = null
             successText = null
@@ -71,20 +67,18 @@ fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
 
             isProcessing = true
             try {
-                val token = AuthPrefs.getToken()
                 val dbId = withContext(Dispatchers.IO) {
-                    if (!CardManager.verifySystemSecret()) {
+                    if (!CardManager.unlockMasterKeyWithAdminSecret()) {
                         throw Exception("Không thể xác thực thẻ với hệ thống")
                     }
                     val dataJson = """{"newPin":"$newPin"}"""
-                    val response = repository.signSensitiveOperation(
-                        token,
-                        SignSensitiveOperationRequest(operation = "update_pin", data = dataJson)
+                    val response = repository.requestBackendSignedChipCommand(
+                        AuthorizeAdminChipCommandRequest(operation = "update_pin", data = dataJson)
                     )
-                    val messageBytes = Base64.getDecoder().decode(response.message)
-                    val sigBytes = Base64.getDecoder().decode(response.signature)
-                    CardManager.updatePinOnCard(messageBytes, sigBytes, newPin)
-                    CardManager.getDatabaseId().toIntOrNull()
+                    val backendCmdBytes = Base64.getDecoder().decode(response.message)
+                    val backendSigBytes = Base64.getDecoder().decode(response.signature)
+                    CardManager.updatePinOnCard(backendCmdBytes, backendSigBytes, newPin)
+                    CardManager.readCardIdFromChip().toIntOrNull()
                 }
 
                 if (dbId != null) {
@@ -109,8 +103,6 @@ fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
     FeatureScreenTemplate(
         title = "Đổi PIN (Quản trị)",
         description = "Cấp lại mã PIN 6 chữ số cho thẻ thông qua xác thực quản trị viên",
-        onBack = { navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = ParkColors.Primary,
         content = {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -153,7 +145,7 @@ fun UpdatePinScreen(navigator: Navigator, repository: CardRepository) {
 
                         PrimaryButton(
                             text = if (isProcessing) "Đang cập nhật..." else "Cập nhật PIN",
-                            onClick = doUpdatePin,
+                            onClick = doAdminUpdatePin,
                             enabled = !isProcessing && newPin.length == 6 && confirmPin.length == 6 && noInfoOnCard == false,
                             isLoading = isProcessing,
                             leadingIcon = Icons.Rounded.Password,

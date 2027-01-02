@@ -32,7 +32,7 @@ import java.net.URI
 import java.util.Base64
 
 @Composable
-fun UserTopUpZaloPayScreen(repository: CardRepository) {
+fun ZaloPayTopUpScreen(repository: CardRepository) {
     var currentBalance by remember { mutableStateOf<Long?>(null) }
     var cardId by remember { mutableStateOf<Int?>(null) }
     var amountText by remember { mutableStateOf("100000") }
@@ -70,7 +70,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
     LaunchedEffect(Unit) {
         runCatching {
             withContext(Dispatchers.IO) {
-                val id = CardManager.getDatabaseId().toIntOrNull()
+                val id = CardManager.readCardIdFromChip().toIntOrNull()
                 val bal = CardManager.getMoneyFromCard()
                 Pair(id, bal)
             }
@@ -118,7 +118,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                             val (chipBal, msgB64, sigB64) = withContext(Dispatchers.IO) {
                                 val bal = CardManager.getMoneyFromCard()
                                 val msgBytes = "zalopay_confirm:$dbId:$orderId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-                                val sigBytes = CardManager.signDataWithCard(msgBytes)
+                                val sigBytes = CardManager.signChallengeWithCardRsa(msgBytes)
                                 Triple(
                                     bal,
                                     Base64.getEncoder().encodeToString(msgBytes),
@@ -137,12 +137,16 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                                 cancelWaiting()
                                 return@launch
                             }
-                            // Dùng số dư chuẩn do Backend tính toán và ký
+                            // Dùng số dư chuẩn cùng lệnh + chữ ký RSA-512 do Backend ký trả về để ghi xuống chip (INS 0x06)
                             val authoritativeBalance = confirmRes.balance
-                            val adminMsgBytes = Base64.getDecoder().decode(confirmRes.message)
-                            val adminSigBytes = Base64.getDecoder().decode(confirmRes.signature)
+                            val backendCmdBytes = Base64.getDecoder().decode(confirmRes.message)
+                            val backendSigBytes = Base64.getDecoder().decode(confirmRes.signature)
                             withContext(Dispatchers.IO) {
-                                CardManager.updateMoneyOnCard(adminMsgBytes, adminSigBytes, authoritativeBalance.toString())
+                                CardManager.writeBackendSignedBalanceToCard(
+                                    backendCmdBytes = backendCmdBytes,
+                                    backendSigBytes = backendSigBytes,
+                                    newBalance = authoritativeBalance.toString()
+                                )
                             }
                             currentBalance = authoritativeBalance
                             cancelWaiting()
@@ -184,7 +188,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                 errorText = "Số tiền nạp hợp lệ phải từ 1.000 đ đến 50.000.000 đ"
                 return@launch
             }
-            val dbId = cardId ?: withContext(Dispatchers.IO) { CardManager.getDatabaseId().toIntOrNull() }
+            val dbId = cardId ?: withContext(Dispatchers.IO) { CardManager.readCardIdFromChip().toIntOrNull() }
             if (dbId == null) {
                 errorText = "Không đọc được ID thẻ từ chip"
                 return@launch
@@ -194,7 +198,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
             try {
                 val (msgB64, sigB64) = withContext(Dispatchers.IO) {
                     val msgBytes = "zalopay_create:$dbId:$amount:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-                    val sigBytes = CardManager.signDataWithCard(msgBytes)
+                    val sigBytes = CardManager.signChallengeWithCardRsa(msgBytes)
                     Pair(
                         Base64.getEncoder().encodeToString(msgBytes),
                         Base64.getEncoder().encodeToString(sigBytes)
@@ -261,7 +265,7 @@ fun UserTopUpZaloPayScreen(repository: CardRepository) {
                     label = { Text("Số tiền muốn nạp (VNĐ)") },
                     enabled = waitingOrderId == null && !isLoading,
                     singleLine = true,
-                    colors = lightTextFieldColors(),
+                    colors = darkTextFieldColors(),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.api.RetrofitInstance
+import data.api.KtorApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -112,14 +112,14 @@ fun ConnectCardScreen(navigator: Navigator) {
                                 }
 
                                 statusMessage = "Đang xác thực khóa hệ thống..."
-                                val isSecretVerified = withContext(Dispatchers.IO) { CardManager.verifySystemSecret() }
+                                val isSecretVerified = withContext(Dispatchers.IO) { CardManager.unlockMasterKeyWithSystemSecret() }
                                 if (!isSecretVerified) {
                                     fail("Thẻ không hợp lệ hoặc không thuộc hệ thống!")
                                     return@launch
                                 }
 
                                 statusMessage = "Đang đọc mã định danh thẻ..."
-                                val cardId = withContext(Dispatchers.IO) { CardManager.getDatabaseId() }.trim()
+                                val cardId = withContext(Dispatchers.IO) { CardManager.readCardIdFromChip() }.trim()
                                 val cardIdInt = cardId.toIntOrNull()
                                 if (cardIdInt == null) {
                                     fail("Không đọc được ID hợp lệ từ chip thẻ!")
@@ -133,8 +133,8 @@ fun ConnectCardScreen(navigator: Navigator) {
                                 if (pinBlocked) {
                                     withContext(Dispatchers.IO) {
                                         runCatching {
-                                            val (mB64, sB64) = CardManager.signPinLocked(cardIdInt)
-                                            RetrofitInstance.cardRepository.markPinLocked(cardIdInt, mB64, sB64)
+                                            val (mB64, sB64) = CardManager.buildSignedPinLockProof(cardIdInt)
+                                            KtorApiClient.cardRepository.markPinLocked(cardIdInt, mB64, sB64)
                                         }
                                     }
                                     fail("Thẻ #$cardIdInt đã bị khóa do nhập sai PIN quá 3 lần! Vui lòng liên hệ quầy Quản trị viên.")
@@ -142,7 +142,7 @@ fun ConnectCardScreen(navigator: Navigator) {
                                 }
 
                                 val statusResult = withContext(Dispatchers.IO) {
-                                    RetrofitInstance.cardRepository.getCardStatus(cardIdInt)
+                                    KtorApiClient.cardRepository.getCardStatus(cardIdInt)
                                 }
                                 val statusRes = statusResult.getOrNull()
                                 if (statusRes != null && statusRes.status != "ACTIVE") {
@@ -155,13 +155,13 @@ fun ConnectCardScreen(navigator: Navigator) {
                                 statusMessage = "Đang xác thực thẻ..."
                                 val messageBytes = "auth:$cardId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
                                 val signatureBytes = withContext(Dispatchers.IO) {
-                                    CardManager.signDataWithCard(messageBytes)
+                                    CardManager.signChallengeWithCardRsa(messageBytes)
                                 }
 
                                 statusMessage = "Đang xác nhận với hệ thống..."
                                 val authResult = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        RetrofitInstance.cardRepository.verifyCardAuth(
+                                        KtorApiClient.cardRepository.verifyCardAuth(
                                             cardId = cardId,
                                             message = Base64.getEncoder().encodeToString(messageBytes),
                                             signature = Base64.getEncoder().encodeToString(signatureBytes)
@@ -193,7 +193,7 @@ fun ConnectCardScreen(navigator: Navigator) {
 
                                 statusMessage = "Xác thực thẻ #$cardIdInt thành công!"
                                 delay(500)
-                                navigator.navigateTo(Screen.Login)
+                                navigator.navigateTo(Screen.ParkKiosk)
                             } catch (e: Exception) {
                                 fail("Lỗi kết nối thẻ: ${CardManager.formatCardError(e)}")
                             } finally {

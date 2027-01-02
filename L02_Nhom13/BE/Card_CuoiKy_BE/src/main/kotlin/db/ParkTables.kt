@@ -1,7 +1,5 @@
 package com.example.db
 
-import com.example.model.*
-
 import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.dao.id.IntIdTable
 import org.jetbrains.exposed.sql.ReferenceOption

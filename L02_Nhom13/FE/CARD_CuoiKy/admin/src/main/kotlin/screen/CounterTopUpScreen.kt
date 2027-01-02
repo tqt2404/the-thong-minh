@@ -1,6 +1,5 @@
 package screen
 
-import Navigator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -11,24 +10,22 @@ import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.model.SignSensitiveOperationRequest
+import data.model.AuthorizeAdminChipCommandRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.*
-import util.formatVnAmount
-import utils.AuthPrefs
 import utils.CardManager
+import utils.formatVnAmount
 import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun DepositMoneyScreen(navigator: Navigator, repository: CardRepository) {
+fun CounterTopUpScreen(repository: CardRepository) {
     var amount by remember { mutableStateOf("") }
     var currentBalance by remember { mutableStateOf<Long?>(null) }
     var isChecking by remember { mutableStateOf(true) }
@@ -75,36 +72,34 @@ fun DepositMoneyScreen(navigator: Navigator, repository: CardRepository) {
 
             isProcessing = true
             try {
-                val token = AuthPrefs.getToken()
                 val finalBalance = withContext(Dispatchers.IO) {
-                    val id = CardManager.getDatabaseId().toIntOrNull()
+                    val id = CardManager.readCardIdFromChip().toIntOrNull()
                         ?: throw Exception("Không đọc được ID thẻ từ chip")
-                    val cardMsgBytes = "topup:$id:$amountValue:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-                    val cardSigBytes = CardManager.signDataWithCard(cardMsgBytes)
-                    val msgB64 = Base64.getEncoder().encodeToString(cardMsgBytes)
-                    val sigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
+                    val cardChallengeBytes = "topup:$id:$amountValue:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                    val cardSigBytes = CardManager.signChallengeWithCardRsa(cardChallengeBytes)
+                    val cardMsgB64 = Base64.getEncoder().encodeToString(cardChallengeBytes)
+                    val cardSigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
 
-                    // 1. Ghi nhận & xác thực RSA trên Backend trước để lấy số dư chuẩn từ DB
-                    val topupRes = repository.topupCard(id, amountValue, msgB64, sigB64).getOrThrow()
+                    // 1. Ghi nhận & xác thực chữ ký RSA-1024 của thẻ trên Backend để lấy số dư chuẩn từ DB
+                    val topupRes = repository.topupCard(id, amountValue, cardMsgB64, cardSigB64).getOrThrow()
                     val authoritativeBalance = topupRes.balance
 
-                    // 2. Xin chữ ký Admin RSA từ Backend cho INS 0x06
+                    // 2. Xin chữ ký RSA-512 của Backend cho lệnh ghi số dư xuống chip (INS 0x06)
                     val dataJson = """{"newMoney":"${formatVnAmount(authoritativeBalance.toString())}"}"""
-                    val response = repository.signSensitiveOperation(
-                        token,
-                        SignSensitiveOperationRequest(
+                    val response = repository.requestBackendSignedChipCommand(
+                        AuthorizeAdminChipCommandRequest(
                             operation = "update_money",
                             data = dataJson,
                             cardId = id,
-                            cardMessage = msgB64,
-                            cardSignature = sigB64
+                            cardMessage = cardMsgB64,
+                            cardSignature = cardSigB64
                         )
                     )
-                    val messageBytes = Base64.getDecoder().decode(response.message)
-                    val sigBytes = Base64.getDecoder().decode(response.signature)
+                    val backendCmdBytes = Base64.getDecoder().decode(response.message)
+                    val backendSigBytes = Base64.getDecoder().decode(response.signature)
 
                     // 3. Ghi số dư chuẩn xuống chip qua INS 0x06
-                    CardManager.updateMoneyOnCard(messageBytes, sigBytes, authoritativeBalance.toString())
+                    CardManager.updateMoneyOnCard(backendCmdBytes, backendSigBytes, authoritativeBalance.toString())
                     authoritativeBalance
                 }
 
@@ -157,7 +152,7 @@ fun DepositMoneyScreen(navigator: Navigator, repository: CardRepository) {
                         label = { Text("Số tiền nạp (VNĐ)") },
                         placeholder = { Text("VD: 100000") },
                         modifier = Modifier.fillMaxWidth(),
-                        colors = lightTextFieldColors(),
+                        colors = darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         singleLine = true,
                         enabled = !isProcessing

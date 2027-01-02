@@ -44,7 +44,7 @@ fun CardHistoryScreen(repository: CardRepository) {
         errorText = null
         try {
             val dbId = withContext(Dispatchers.IO) {
-                CardManager.getDatabaseId().toIntOrNull()
+                CardManager.readCardIdFromChip().toIntOrNull()
             } ?: throw Exception("Không đọc được ID thẻ từ chip")
 
             repository.getCardHistory(dbId)

@@ -7,24 +7,20 @@ import com.example.security.*
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
-import io.ktor.server.auth.jwt.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import kotlinx.serialization.Serializable
-import org.jetbrains.exposed.sql.insert
 import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.jetbrains.exposed.sql.update
-import java.security.Signature
 import java.security.interfaces.RSAPublicKey
-import java.time.LocalDateTime
 import java.util.Base64
 
 data class UpdatePublicKeyRequest(val id: Int, val publicKey: String)
 data class BackendPublicKeyResponse(val publicKey: String)
 
-data class SignSensitiveOperationRequest(
+data class AuthorizeAdminChipCommandRequest(
     val operation: String,
     val data: String,
     val cardId: Int? = null,
@@ -32,7 +28,7 @@ data class SignSensitiveOperationRequest(
     val cardSignature: String? = null
 )
 
-data class SignSensitiveOperationResponse(
+data class AuthorizeAdminChipCommandResponse(
     val message: String,
     val signature: String
 )
@@ -77,7 +73,7 @@ fun Route.cardRoutes() {
             if (!call.hasAdminJwt()) {
                 return@get call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val pubKey = KeyUtil.getPublicKey() as RSAPublicKey
+            val pubKey = BackendRsaKeyUtil.loadPublicKey() as RSAPublicKey
             val modulus = pubKey.modulus.toByteArray()
             val exponent = pubKey.publicExponent.toByteArray()
             val modulusHex = modulus.joinToString("") { "%02X".format(it) }
@@ -100,7 +96,7 @@ fun Route.cardRoutes() {
             if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val id = CardDAO.createCard()
+            val id = CardDAO.createDraftCard()
             call.respond(mapOf("id" to id))
         }
 
@@ -114,7 +110,7 @@ fun Route.cardRoutes() {
             ) {
                 return@put call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Public key không hợp lệ"))
             }
-            val updated = CardDAO.updatePublicKey(request.id, request.publicKey)
+            val updated = CardDAO.bindInitialPublicKey(request.id, request.publicKey)
             if (updated) {
                 call.respond(HttpStatusCode.OK, mapOf("success" to true))
             } else {
@@ -212,7 +208,7 @@ fun Route.cardRoutes() {
             }
             val id = call.intIdParam()
                 ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
-            val ok = CardDAO.unlockPin(id, adminId = call.adminJwtId())
+            val ok = CardDAO.unlockCardAndRequirePinChange(id, adminId = call.adminJwtId())
             if (ok) call.respond(mapOf("success" to true))
             else call.respond(HttpStatusCode.NotFound, mapOf("error" to "Card not found"))
         }
@@ -227,14 +223,14 @@ fun Route.cardRoutes() {
             if (req.amount !in 1L..50_000_000L) {
                 return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Số tiền nạp phải từ 1 đến 50.000.000 đ"))
             }
-            val verified = SignatureUtil.verifySignedCardAction(
+            val verified = CardRsaVerifier.verifyCardSignedAction(
                 cardId = id,
                 expectedAction = "topup",
                 msgB64 = req.message,
                 sigB64 = req.signature,
                 requireActive = true,
-                minParts = 4,
-                context = "TOPUP"
+                expectedParts = 4,
+                replayScope = "TOPUP"
             )
             if (verified is CardVerifyResult.Fail) {
                 return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -269,19 +265,19 @@ fun Route.cardRoutes() {
             if (!call.hasAdminJwt()) {
                 return@post call.respond(HttpStatusCode.Forbidden, "You don't have admin permission")
             }
-            val req = call.receive<SignSensitiveOperationRequest>()
+            val req = call.receive<AuthorizeAdminChipCommandRequest>()
             when (req.operation) {
                 "update_money" -> {
                     val cardId = req.cardId
                         ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
-                    val verified = SignatureUtil.verifySignedCardAction(
+                    val verified = CardRsaVerifier.verifyCardSignedAction(
                         cardId = cardId,
                         expectedAction = "topup",
                         msgB64 = req.cardMessage,
                         sigB64 = req.cardSignature,
                         requireActive = true,
-                        minParts = 4,
-                        context = "SIGN-SENSITIVE update_money"
+                        expectedParts = 4,
+                        replayScope = "SIGN-SENSITIVE update_money"
                     )
                     if (verified is CardVerifyResult.Fail) {
                         return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -296,14 +292,14 @@ fun Route.cardRoutes() {
                 "update_expired" -> {
                     val cardId = req.cardId
                         ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
-                    val verified = SignatureUtil.verifySignedCardAction(
+                    val verified = CardRsaVerifier.verifyCardSignedAction(
                         cardId = cardId,
                         expectedAction = "update_expired",
                         msgB64 = req.cardMessage,
                         sigB64 = req.cardSignature,
                         requireActive = true,
-                        minParts = 4,
-                        context = "SIGN-SENSITIVE update_expired"
+                        expectedParts = 4,
+                        replayScope = "SIGN-SENSITIVE update_expired"
                     )
                     if (verified is CardVerifyResult.Fail) {
                         return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -313,14 +309,14 @@ fun Route.cardRoutes() {
                 "update_info" -> {
                     val cardId = req.cardId
                         ?: return@post call.respond(HttpStatusCode.Unauthorized, mapOf("error" to "Thiếu ID thẻ đang cắm"))
-                    val verified = SignatureUtil.verifySignedCardAction(
+                    val verified = CardRsaVerifier.verifyCardSignedAction(
                         cardId = cardId,
                         expectedAction = "update_info",
                         msgB64 = req.cardMessage,
                         sigB64 = req.cardSignature,
                         requireActive = true,
-                        minParts = 3,
-                        context = "SIGN-SENSITIVE update_info"
+                        expectedParts = 3,
+                        replayScope = "SIGN-SENSITIVE update_info"
                     )
                     if (verified is CardVerifyResult.Fail) {
                         return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -328,12 +324,12 @@ fun Route.cardRoutes() {
                     println("[RSA] SIGN-SENSITIVE update_info VERIFIED for card #$cardId")
                 }
             }
-            val message = buildOperationMessage(req)
-            val sigBytes = signWithBackendKey(message)
+            val commandBytes = buildAdminChipCommandPayload(req.operation, req.data)
+            val sigBytes = BackendRsaKeyUtil.signAdminCommand(commandBytes)
             println("[RSA] BACKEND SIGNED operation='${req.operation}' | sigLen=${sigBytes.size}")
             call.respond(
-                SignSensitiveOperationResponse(
-                    message = Base64.getEncoder().encodeToString(message),
+                AuthorizeAdminChipCommandResponse(
+                    message = Base64.getEncoder().encodeToString(commandBytes),
                     signature = Base64.getEncoder().encodeToString(sigBytes)
                 )
             )
@@ -341,9 +337,9 @@ fun Route.cardRoutes() {
     }
 }
 
-fun buildOperationMessage(req: SignSensitiveOperationRequest): ByteArray {
-    val role: Byte = 0x01
-    val operationBytes = req.operation.toByteArray(Charsets.UTF_8)
-    val dataBytes = req.data.toByteArray(Charsets.UTF_8)
-    return operationBytes + dataBytes + byteArrayOf(role)
+fun buildAdminChipCommandPayload(operation: String, dataJson: String): ByteArray {
+    val adminRoleFlag: Byte = 0x01
+    val operationBytes = operation.toByteArray(Charsets.UTF_8)
+    val dataBytes = dataJson.toByteArray(Charsets.UTF_8)
+    return operationBytes + dataBytes + byteArrayOf(adminRoleFlag)
 }

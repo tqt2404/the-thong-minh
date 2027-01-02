@@ -2,13 +2,13 @@ package utils
 
 import java.io.File
 import java.util.*
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 import javax.smartcardio.Card
 import javax.smartcardio.CardChannel
 import javax.smartcardio.CardTerminal
 import javax.smartcardio.CommandAPDU
 import javax.smartcardio.TerminalFactory
-import javax.crypto.Cipher
-import javax.crypto.spec.SecretKeySpec
 
 object CardManager {
     @Volatile
@@ -32,21 +32,19 @@ object CardManager {
         }
     }
 
-    // System Secret (giống Admin)
+    // Khóa bí mật hệ thống (Slot 2 trên thẻ) nạp từ .env
     private val SYSTEM_SECRET_STRING: String = envProperties.getProperty("SYSTEM_SECRET_STRING", "")
 
-    // Khoa bao mat Pin (Giong het ben JavaCard) - Load from .env
+    // Khóa AES-128 bảo vệ kênh truyền PIN và System Secret xuống thẻ (nạp từ .env)
     private val TRANSPORT_KEY_STRING: String = envProperties.getProperty("TRANSPORT_KEY_STRING", "")
 
-    // Ham ho tro ma hoa 1 block du lieu thanh 16 bytes de gui xuong the
-    // Cau truc block: [Byte dau tien: Do dai that][Data...][Padding 0...]
+    /** Mã hóa tối đa 15 bytes thành 1 block AES-ECB 16 bytes ([độ dài][dữ liệu][padding 0]) để gửi xuống thẻ. */
     private fun encryptTransportBlock(data: ByteArray): ByteArray {
         if (data.size > 15) throw IllegalArgumentException("Data too long for transport block")
 
-        // Tao block 16 bytes
         val block = ByteArray(16)
-        block[0] = data.size.toByte() // Byte dau luu do dai
-        System.arraycopy(data, 0, block, 1, data.size) // Copy data vao sau do
+        block[0] = data.size.toByte()
+        System.arraycopy(data, 0, block, 1, data.size)
 
         val keyBytes = TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8)
         if (keyBytes.size != 16) {
@@ -87,7 +85,6 @@ object CardManager {
             activeCard = terminal.connect("*")
             activeChannel = activeCard?.basicChannel
 
-            // Select applet with AID
             val selectCmd = CommandAPDU(0x00, 0xA4, 0x04, 0x00, AID)
             val response = activeChannel?.transmit(selectCmd)
 
@@ -123,8 +120,6 @@ object CardManager {
         activeChannel = null
     }
 
-    fun isConnected(): Boolean = activeCard != null
-
     /** Dịch lỗi PC/SC (nhất là SCARD_W_RESET_CARD) sang thông báo tiếng Việt và tự xóa handle cũ. */
     fun formatCardError(e: Exception): String {
         val raw = e.toString()
@@ -137,94 +132,66 @@ object CardManager {
         return e.message ?: raw
     }
 
-    //------------------------------------------------------------------------------------------------------------------
-    // THÊM: Kiểm tra thẻ trắng (chưa có dữ liệu)
-    //------------------------------------------------------------------------------------------------------------------
+    /** Kiểm tra phôi thẻ trắng chưa khởi tạo dữ liệu (INS 0x27). */
     fun isCardEmpty(): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        // Gửi lệnh INS_CHECK_EMPTY (0x27)
         val cmd = CommandAPDU(0x00, 0x27, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw == 0x9000) {
-            // Byte đầu tiên: 0x01 = Empty, 0x00 = Not Empty
             return resp.data[0] == 0x01.toByte()
         }
-
-        // Nếu lỗi thì mặc định coi như không empty để an toàn
         return false
     }
 
-    //------------------------------------------------------------------------------------------------------------------
-    // THÊM: Xác thực System Secret (giống Admin)
-    //------------------------------------------------------------------------------------------------------------------
-    fun verifySystemSecret(): Boolean {
+    /** Kiosk dùng Slot 2 (System Secret, INS 0x0A) mở khóa Master Key để thẻ ký RSA cho các tác vụ không trừ tiền (xác thực thẻ, vào cổng vé tháng, ra cổng, báo khóa PIN 3 lần). */
+    fun unlockMasterKeyWithSystemSecret(): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        // Lấy System Secret string
         val secretBytes = SYSTEM_SECRET_STRING.toByteArray(Charsets.UTF_8)
-
-        // Mã hóa secret trước khi gửi
         val encryptedSecret = encryptTransportBlock(secretBytes)
 
-        // Gửi lệnh INS_VERIFY_SECRET (0x0A)
         val cmd = CommandAPDU(0x00, 0x0A, 0x00, 0x00, encryptedSecret)
         val resp = ch.transmit(cmd)
 
-        // 0x9000 = Secret đúng → Đã unlock MasterKey
         return resp.sw == 0x9000
     }
 
-    //------------------------------------------------------------------------------------------------------------------
     /**
-     * Verify PIN with card
-     * DA SUA: Ma hoa PIN truoc khi gui xuong the
+     * Xác thực mã PIN người dùng trên chip (INS 0x00, mã hóa qua Transport Key) và mở khóa Master Key cho phiên giao dịch.
      * @return Pair<Boolean, Int?> - (success, triesRemaining)
      */
     fun verifyPIN(pin: String): Pair<Boolean, Int?> {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
         val pinBytes = pin.toByteArray(Charsets.UTF_8)
-
-        // MA HOA PIN
         val encryptedPin = encryptTransportBlock(pinBytes)
 
-        // Gui 16 bytes da ma hoa
         val cmd = CommandAPDU(0x00, 0x00, 0x00, 0x00, encryptedPin)
         val resp = ch.transmit(cmd)
 
         return when (resp.sw) {
-            0x9000 -> {
-                Pair(true, null)
-            }
-
+            0x9000 -> Pair(true, null)
             0x6A80 -> {
                 val triesRemaining = if (resp.data != null && resp.data.isNotEmpty()) {
-                    resp.data[0].toInt() and 0xFF  // 0x04 -> 4
+                    resp.data[0].toInt() and 0xFF
                 } else {
                     null
                 }
                 Pair(false, triesRemaining)
             }
-
-            0x6983 -> {
-                Pair(false, 0)
-            }
-
-            else -> {
-                throw Exception("Verify PIN failed. SW=${String.format("%04X", resp.sw)}")
-            }
+            0x6983 -> Pair(false, 0)
+            else -> throw Exception("Verify PIN failed. SW=${String.format("%04X", resp.sw)}")
         }
     }
 
-    //------------------------------------------------------------------------------------------------------------------
-    // ThÃªm vÃ o CardManager náº¿u muá»'n tÃ¡i sá»­ dá»¥ng
+    /** Đọc thông tin hồ sơ chủ thẻ từ chip (INS 0x05). */
     fun getCardInfo(): Map<String, String>? {
         val ch = activeChannel ?: return null
 
         try {
-            val cmd = CommandAPDU(0x00, 0x05, 0x00, 0x00) // INS_GET_INFO
+            val cmd = CommandAPDU(0x00, 0x05, 0x00, 0x00)
             val resp = ch.transmit(cmd)
 
             if (resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }) {
@@ -249,23 +216,11 @@ object CardManager {
             return null
         }
     }
-    //------------------
-    fun getCardId(): String {
+
+    /** Đọc mã định danh thẻ (ID bản ghi CSDL) lưu trên chip (INS 0x18). */
+    fun readCardIdFromChip(): String {
         val ch = activeChannel ?: throw Exception("No card channel!")
-        val cmd = CommandAPDU(0x00, 0x17, 0x00, 0x00)
-        val resp = ch.transmit(cmd)
-
-        if (resp.sw != 0x9000) {
-            throw Exception("Get card ID failed.")
-        }
-
-        val rawString = String(resp.data, Charsets.UTF_8)
-        return rawString.replace(Regex("[^a-zA-Z0-9]"), "")
-    }
-
-    fun getDatabaseId(): String {
-        val ch = activeChannel ?: throw Exception("No card channel!")
-        val cmd = CommandAPDU(0x00, 0x18, 0x00, 0x00) // INS_GET_DB_ID
+        val cmd = CommandAPDU(0x00, 0x18, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -276,10 +231,10 @@ object CardManager {
         return rawString.replace(Regex("[^a-zA-Z0-9]"), "")
     }
 
-    // NEW: Get money from card
+    /** Đọc số dư hiện tại lưu trên chip (INS 0x07). */
     fun getMoneyFromCard(): Long {
         val ch = activeChannel ?: throw Exception("No card channel!")
-        val cmd = CommandAPDU(0x00, 0x07, 0x00, 0x00) // INS_GET_MONEY
+        val cmd = CommandAPDU(0x00, 0x07, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -290,55 +245,55 @@ object CardManager {
         return moneyStr.toLongOrNull() ?: 0L
     }
 
-    // Sign data with card private key (INS 0x12)
-    fun signDataWithCard(data: ByteArray): ByteArray {
+    /** Ký thông điệp giao dịch bằng khóa riêng RSA-1024 của thẻ (INS 0x12) để Backend xác thực. */
+    fun signChallengeWithCardRsa(challengeBytes: ByteArray): ByteArray {
         val ch = activeChannel ?: throw Exception("No card channel!")
-        val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, data) // INS_CREATE_SIGNATURE
+        val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, challengeBytes)
         val resp = ch.transmit(cmd)
         if (resp.sw != 0x9000) {
             throw Exception("Sign failed. SW=${String.format("%04X", resp.sw)}")
         }
-        return resp.data // 128 bytes RSA-1024 signature
+        return resp.data
     }
 
-    /** Ký thông điệp pin_locked bằng slot hệ thống để đồng bộ khóa thẻ lên Backend khi sai PIN 3 lần. */
-    fun signPinLocked(cardId: Int): Pair<String, String> {
-        verifySystemSecret()
+    /** Mở khóa Master Key qua Slot 2 và ký bằng chứng pin_locked bằng RSA-1024 của thẻ khi sai PIN 3 lần. */
+    fun buildSignedPinLockProof(cardId: Int): Pair<String, String> {
+        unlockMasterKeyWithSystemSecret()
         val msgBytes = "pin_locked:$cardId:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-        val sigBytes = signDataWithCard(msgBytes)
+        val sigBytes = signChallengeWithCardRsa(msgBytes)
         return Pair(
             Base64.getEncoder().encodeToString(msgBytes),
             Base64.getEncoder().encodeToString(sigBytes)
         )
     }
 
-    // NEW: Update money on card (with backend signature)
-    fun updateMoneyOnCard(
-        messageBytes: ByteArray,
-        sigBytes: ByteArray,
-        newMoney: String
+    /** Ghi số dư mới xuống chip kèm payload lệnh và chữ ký RSA-512 của Backend để chip xác thực (INS 0x06). */
+    fun writeBackendSignedBalanceToCard(
+        backendCmdBytes: ByteArray,
+        backendSigBytes: ByteArray,
+        newBalance: String
     ): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        val moneyBytes = newMoney.toByteArray(Charsets.UTF_8)
+        val balanceBytes = newBalance.toByteArray(Charsets.UTF_8)
 
-        // Buffer: [msgLen(2)][msg][sigLen(2)][sig][money]
-        val buffer = ByteArray(2 + messageBytes.size + 2 + sigBytes.size + moneyBytes.size)
+        // Buffer: [cmdLen(2)][backendCmd][sigLen(2)][backendSig][newBalance]
+        val buffer = ByteArray(2 + backendCmdBytes.size + 2 + backendSigBytes.size + balanceBytes.size)
         var pos = 0
 
-        buffer[pos++] = (messageBytes.size shr 8).toByte()
-        buffer[pos++] = messageBytes.size.toByte()
-        messageBytes.copyInto(buffer, pos)
-        pos += messageBytes.size
+        buffer[pos++] = (backendCmdBytes.size shr 8).toByte()
+        buffer[pos++] = backendCmdBytes.size.toByte()
+        backendCmdBytes.copyInto(buffer, pos)
+        pos += backendCmdBytes.size
 
-        buffer[pos++] = (sigBytes.size shr 8).toByte()
-        buffer[pos++] = sigBytes.size.toByte()
-        sigBytes.copyInto(buffer, pos)
-        pos += sigBytes.size
+        buffer[pos++] = (backendSigBytes.size shr 8).toByte()
+        buffer[pos++] = backendSigBytes.size.toByte()
+        backendSigBytes.copyInto(buffer, pos)
+        pos += backendSigBytes.size
 
-        moneyBytes.copyInto(buffer, pos)
+        balanceBytes.copyInto(buffer, pos)
 
-        val cmd = CommandAPDU(0x00, 0x06, 0x00, 0x00, buffer) // INS_UPDATE_MONEY
+        val cmd = CommandAPDU(0x00, 0x06, 0x00, 0x00, buffer)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -347,15 +302,12 @@ object CardManager {
         return true
     }
 
-    // Cáº­p nháº­t tiá»n trá»±c tiáº¿p cho user (khÃ´ng cáº§n backend signature)
-    fun updateMoneyOnCardDirect(newMoney: String): Boolean {
+    /** Cập nhật số dư trên chip trong phiên đã mở khóa Master Key bằng mã PIN người dùng (INS 0x26). */
+    fun writeBalanceInPinSession(newBalance: String): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        // Tien nong thi gui ro truc tiep luon cung duoc, vi da duoc bao ve boi viec Verify PIN thanh cong o buoc truoc
-        // (Chi khi verify PIN dung thi MasterKey moi mo)
-        val moneyBytes = newMoney.toByteArray(Charsets.UTF_8)
-
-        val cmd = CommandAPDU(0x00, 0x26, 0x00, 0x00, moneyBytes) // INS_UPDATE_MONEY_DIRECT
+        val balanceBytes = newBalance.toByteArray(Charsets.UTF_8)
+        val cmd = CommandAPDU(0x00, 0x26, 0x00, 0x00, balanceBytes)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -364,12 +316,8 @@ object CardManager {
         return true
     }
 
-    //------------------------------------------------------------------------------------------------------------------
-    /**
-     * Update PIN directly (User changing their own PIN)
-     * DA SUA: Ma hoa PIN moi truoc khi gui
-     */
-    fun updatePinOnCardDirect(newPin: String): Boolean {
+    /** Đổi mã PIN người dùng trực tiếp trên chip trong phiên đã xác thực PIN hiện tại (INS 0x25). */
+    fun changeUserPinInSession(newPin: String): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
         val pinBytes = newPin.toByteArray(Charsets.UTF_8)
@@ -387,11 +335,12 @@ object CardManager {
         return true
     }
 
-    fun updateExpiredOnCard(expiryDate: String) {
+    /** Ghi ngày hết hạn vé tháng (yyyy-MM-dd) xuống chip (INS 0x08). */
+    fun writeMonthlyPassExpiryToCard(isoExpiryDate: String) {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
         try {
-            val expiryBytes = expiryDate.toByteArray(Charsets.UTF_8)
+            val expiryBytes = isoExpiryDate.toByteArray(Charsets.UTF_8)
             val apdu = CommandAPDU(0x00, 0x08, 0x00, 0x00, expiryBytes)
             val response = ch.transmit(apdu)
 
@@ -404,11 +353,11 @@ object CardManager {
         }
     }
 
-    //------------------------------------------------------------------------------------------------------------------
+    /** Đọc trạng thái đang ở trong công viên và thời điểm vào cổng lưu trên chip (INS 0x22). */
     fun getEntryState(): Pair<Boolean, Long> {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        val cmd = CommandAPDU(0x00, 0x22, 0x00, 0x00) // INS_GET_ENTRY_STATE
+        val cmd = CommandAPDU(0x00, 0x22, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -417,7 +366,6 @@ object CardManager {
 
         val isInside = resp.data[0] == 0x01.toByte()
 
-        // Parse entryTime (8 bytes, big-endian long)
         var entryTime = 0L
         for (i in 0 until 8) {
             entryTime = (entryTime shl 8) or (resp.data[i + 1].toLong() and 0xFF)
@@ -426,32 +374,30 @@ object CardManager {
         return Pair(isInside, entryTime)
     }
 
-    //-------------------------------------------------------------------------------------------------------------------
-    fun entryGate(timestamp: Long): Boolean {
+    /** Ghi nhận lượt vào cổng kèm mốc thời gian (epoch ms, 8 bytes big-endian) xuống chip (INS 0x20). */
+    fun recordGateEntryOnCard(timestampMs: Long): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        // Convert timestamp to 8 bytes (big-endian)
         val timeBytes = ByteArray(8)
         for (i in 0 until 8) {
-            timeBytes[7 - i] = ((timestamp shr (i * 8)) and 0xFF).toByte()
+            timeBytes[7 - i] = ((timestampMs shr (i * 8)) and 0xFF).toByte()
         }
 
-        val cmd = CommandAPDU(0x00, 0x20, 0x00, 0x00, timeBytes) // INS_ENTRY_GATE
+        val cmd = CommandAPDU(0x00, 0x20, 0x00, 0x00, timeBytes)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
             throw Exception("Entry gate failed. SW=${String.format("%04X", resp.sw)}")
         }
 
-        // Response: 0x01 = success, 0x00 = already inside
         return resp.data[0] == 0x01.toByte()
     }
 
-    //------------------------------------------------------------------------------------------------------------------
-    fun exitGate(timestamp: Long): Pair<Int, Long> {
+    /** Ghi nhận lượt ra cổng trên chip (INS 0x21). */
+    fun recordGateExitOnCard(): Pair<Int, Long> {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        val cmd = CommandAPDU(0x00, 0x21, 0x00, 0x00) // INS_EXIT_GATE (khÃ´ng cáº§n gá»­i timestamp ná»¯a)
+        val cmd = CommandAPDU(0x00, 0x21, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -461,23 +407,21 @@ object CardManager {
         val status = resp.data[0].toInt() and 0xFF
 
         if (status == 0x01) {
-            // Success - parse entry timestamp from response
             var entryTimestamp = 0L
             for (i in 0 until 8) {
                 entryTimestamp = (entryTimestamp shl 8) or (resp.data[i + 1].toLong() and 0xFF)
             }
             return Pair(status, entryTimestamp)
         } else {
-            // Failed
             return Pair(status, 0L)
         }
     }
-    //------------------
 
+    /** Đọc số lần thử PIN còn lại trên chip (INS 0x24). */
     fun getPinTriesRemaining(): Int {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        val cmd = CommandAPDU(0x00, 0x24, 0x00, 0x00) // INS_GET_PIN_TRIES
+        val cmd = CommandAPDU(0x00, 0x24, 0x00, 0x00)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -495,8 +439,9 @@ object CardManager {
             false
         }
     }
-    //---------------------
-    fun getCardExpiryDate(): String? {
+
+    /** Đọc ngày hết hạn vé tháng lưu trên chip (INS 0x30). */
+    fun readMonthlyPassExpiryFromCard(): String? {
         val ch = activeChannel ?: return null
 
         try {
@@ -509,7 +454,6 @@ object CardManager {
 
             val expiryDate = String(resp.data, Charsets.UTF_8).trim()
             return expiryDate.replace("\u0000", "")
-
         } catch (e: Exception) {
             e.printStackTrace()
             return null

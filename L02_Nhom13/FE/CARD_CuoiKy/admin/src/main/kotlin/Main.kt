@@ -12,8 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Icon
 import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
@@ -38,20 +38,19 @@ import kotlinx.coroutines.withContext
 import screen.*
 import ui.*
 import utils.CardManager
-import viewmodel.LoginScreenModel
+import viewmodel.LoginViewModel
 
 sealed class Screen {
     object Login : Screen()
-    object FeatureMenu : Screen()
     object CardList : Screen()
     object ManageGames : Screen()
     object Stats : Screen()
-    object Dashboard : Screen()
+    object UnlockCard : Screen()
     object CreateCard : Screen()
-    object ManageCard : Screen()
-    object DepositMoney : Screen()
-    object UpdatePin : Screen()
-    object UpdateExpired : Screen()
+    object UpdateCardProfile : Screen()
+    object CounterTopUp : Screen()
+    object AdminUpdatePin : Screen()
+    object ExtendMonthlyPass : Screen()
     object ViewCardInfo : Screen()
 }
 
@@ -69,7 +68,7 @@ class Navigator {
 fun App() {
     val navigator = remember { Navigator() }
     val loginRepository = remember { LoginRepository(RetrofitInstance.loginApi) }
-    val loginScreenModel = remember { LoginScreenModel(loginRepository) }
+    val loginViewModel = remember { LoginViewModel(loginRepository) }
     val cardRepository = remember { data.repository.CardRepository(RetrofitInstance.cardApi) }
 
     ParkTheme {
@@ -79,24 +78,23 @@ fun App() {
             modifier = Modifier.fillMaxSize().background(ParkColors.Background)
         ) { screen ->
             when (screen) {
-                Screen.Login -> LoginScreen(loginScreenModel, navigator)
-                Screen.FeatureMenu,
+                Screen.Login -> LoginScreen(loginViewModel, navigator)
                 Screen.CardList,
                 Screen.ManageGames,
                 Screen.Stats,
                 Screen.ViewCardInfo,
                 Screen.CreateCard,
-                Screen.ManageCard,
-                Screen.DepositMoney,
-                Screen.UpdateExpired,
-                Screen.UpdatePin,
-                Screen.Dashboard -> AdminWorkspaceShell(
-                    currentScreen = if (screen == Screen.FeatureMenu) Screen.CardList else screen,
+                Screen.UpdateCardProfile,
+                Screen.CounterTopUp,
+                Screen.ExtendMonthlyPass,
+                Screen.AdminUpdatePin,
+                Screen.UnlockCard -> AdminWorkspaceShell(
+                    currentScreen = screen,
                     navigator = navigator,
                     cardRepository = cardRepository,
                     onLogout = {
                         CardManager.disconnect()
-                        loginScreenModel.logout()
+                        loginViewModel.logout()
                         navigator.navigateTo(Screen.Login)
                     }
                 )
@@ -119,15 +117,15 @@ private fun AdminWorkspaceShell(
     var connectError by remember { mutableStateOf<String?>(null) }
     var showEmptyCardDialog by remember { mutableStateOf(false) }
 
-    fun connectCardInline() {
+    fun connectCard() {
         scope.launch {
             isConnecting = true
             connectError = null
             try {
                 val res = withContext(Dispatchers.IO) {
-                    CardManager.connectInline()
+                    CardManager.connectAndInspectCard()
                 }
-                if (res.isEmpty) {
+                if (res.isBlank) {
                     if (currentScreen != Screen.CreateCard) {
                         showEmptyCardDialog = true
                     }
@@ -222,11 +220,11 @@ private fun AdminWorkspaceShell(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         SidebarNavItem("Thông tin thẻ", Icons.Rounded.Badge, currentScreen == Screen.ViewCardInfo) { navigator.navigateTo(Screen.ViewCardInfo) }
                         SidebarNavItem("Cấp thẻ mới", Icons.Rounded.PersonAdd, currentScreen == Screen.CreateCard) { navigator.navigateTo(Screen.CreateCard) }
-                        SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.ManageCard) { navigator.navigateTo(Screen.ManageCard) }
-                        SidebarNavItem("Nạp tiền tại quầy", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.DepositMoney) { navigator.navigateTo(Screen.DepositMoney) }
-                        SidebarNavItem("Gia hạn vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.UpdateExpired) { navigator.navigateTo(Screen.UpdateExpired) }
-                        SidebarNavItem("Đổi PIN (Quản trị)", Icons.Rounded.Password, currentScreen == Screen.UpdatePin) { navigator.navigateTo(Screen.UpdatePin) }
-                        SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.Dashboard) { navigator.navigateTo(Screen.Dashboard) }
+                        SidebarNavItem("Cập nhật thông tin", Icons.Rounded.EditNote, currentScreen == Screen.UpdateCardProfile) { navigator.navigateTo(Screen.UpdateCardProfile) }
+                        SidebarNavItem("Nạp tiền tại quầy", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.CounterTopUp) { navigator.navigateTo(Screen.CounterTopUp) }
+                        SidebarNavItem("Gia hạn vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.ExtendMonthlyPass) { navigator.navigateTo(Screen.ExtendMonthlyPass) }
+                        SidebarNavItem("Đổi PIN (Quản trị)", Icons.Rounded.Password, currentScreen == Screen.AdminUpdatePin) { navigator.navigateTo(Screen.AdminUpdatePin) }
+                        SidebarNavItem("Mở khóa thẻ", Icons.Rounded.LockOpen, currentScreen == Screen.UnlockCard) { navigator.navigateTo(Screen.UnlockCard) }
                     }
                 }
 
@@ -255,7 +253,7 @@ private fun AdminWorkspaceShell(
                 } else {
                     PrimaryButton(
                         text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ",
-                        onClick = { connectCardInline() },
+                        onClick = { connectCard() },
                         enabled = !isConnecting,
                         isLoading = isConnecting,
                         modifier = Modifier.fillMaxWidth()
@@ -283,7 +281,7 @@ private fun AdminWorkspaceShell(
                             StatusBanner(connectError, isError = true)
                             PrimaryButton(
                                 text = if (isConnecting) "Đang kết nối..." else "Kết nối thẻ ngay",
-                                onClick = { connectCardInline() },
+                                onClick = { connectCard() },
                                 enabled = !isConnecting,
                                 isLoading = isConnecting,
                                 modifier = Modifier.fillMaxWidth()
@@ -304,13 +302,13 @@ private fun AdminWorkspaceShell(
                         Screen.CardList -> CardListScreen(cardRepository)
                         Screen.ManageGames -> ManageGamesScreen(cardRepository)
                         Screen.Stats -> AdminStatsScreen(cardRepository)
-                        Screen.Dashboard -> UnlockCardScreen(navigator, cardRepository)
+                        Screen.UnlockCard -> UnlockCardScreen(cardRepository)
                         Screen.CreateCard -> CreateCardScreen(navigator)
-                        Screen.ManageCard -> ManageCardScreen(navigator, cardRepository)
-                        Screen.DepositMoney -> DepositMoneyScreen(navigator, cardRepository)
-                        Screen.UpdatePin -> UpdatePinScreen(navigator, cardRepository)
-                        Screen.UpdateExpired -> UpdateExpiredScreen(navigator, cardRepository)
-                        else -> ViewCardInfoScreen(navigator)
+                        Screen.UpdateCardProfile -> UpdateCardProfileScreen(cardRepository)
+                        Screen.CounterTopUp -> CounterTopUpScreen(cardRepository)
+                        Screen.AdminUpdatePin -> AdminUpdatePinScreen(cardRepository)
+                        Screen.ExtendMonthlyPass -> ExtendMonthlyPassScreen(cardRepository)
+                        else -> ViewCardInfoScreen()
                     }
                 }
             }

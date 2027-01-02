@@ -3,13 +3,12 @@ package utils
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import data.model.CardInfo
 import kotlinx.coroutines.*
 import java.io.File
 import java.util.*
-import javax.smartcardio.*
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import javax.smartcardio.*
 
 object CardManager {
     private val envProperties = Properties().apply {
@@ -25,10 +24,10 @@ object CardManager {
         }
     }
 
-    // System Secret (giống Admin)
+    // System Secret quản trị để mở khóa Master Key trên thẻ (Slot 2)
     private val SYSTEM_SECRET_STRING: String = envProperties.getProperty("SYSTEM_SECRET_STRING", "")
 
-    // Khoa bao mat Pin (Giong het ben JavaCard) - Load from .env
+    // Khóa AES-128 bảo vệ PIN và System Secret trên đường truyền APDU
     private val TRANSPORT_KEY_STRING: String = envProperties.getProperty("TRANSPORT_KEY_STRING", "")
 
     @Volatile
@@ -37,31 +36,19 @@ object CardManager {
     var activeChannel: CardChannel? = null
     var isConnectedState by mutableStateOf(false)
     var connectedCardLabel by mutableStateOf<String?>(null)
-    var connectedDbId by mutableStateOf<Int?>(null)
-    var isConnectedEmpty by mutableStateOf(false)
     var watcherJob: Job? = null
     private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     var isWatcherPaused: Boolean = false
     var onCardRemoved: (() -> Unit)? = null
 
-    fun pauseWatcher() {
-        isWatcherPaused = true
-    }
-
-    fun resumeWatcher() {
-        isWatcherPaused = false
-    }
-
-    // Ham ho tro ma hoa 1 block du lieu thanh 16 bytes de gui xuong the
-    // Cau truc block: [Byte dau tien: Do dai that][Data...][Padding 0...]
+    // Mã hóa 1 khối dữ liệu thành 16 bytes AES/ECB để truyền an toàn xuống thẻ: [len(1)][data...][padding 0...]
     private fun encryptTransportBlock(data: ByteArray): ByteArray {
         if (data.size > 15) throw IllegalArgumentException("Data too long for transport block")
 
-        // Tao block 16 bytes
         val block = ByteArray(16)
-        block[0] = data.size.toByte() // Byte dau luu do dai
-        System.arraycopy(data, 0, block, 1, data.size) // Copy data vao sau do
+        block[0] = data.size.toByte()
+        System.arraycopy(data, 0, block, 1, data.size)
 
         val keyBytes = TRANSPORT_KEY_STRING.toByteArray(Charsets.UTF_8)
         if (keyBytes.size != 16) {
@@ -88,8 +75,6 @@ object CardManager {
         activeChannel = null
         isConnectedState = false
         connectedCardLabel = null
-        connectedDbId = null
-        isConnectedEmpty = false
         onCardRemoved?.invoke()
     }
 
@@ -105,9 +90,9 @@ object CardManager {
         return e.message ?: raw
     }
 
-    data class InlineConnectResult(val isEmpty: Boolean, val dbId: Int? = null)
+    data class CardConnectResult(val isBlank: Boolean, val dbId: Int? = null)
 
-    fun connectInline(): InlineConnectResult {
+    fun connectAndInspectCard(): CardConnectResult {
         val factory = TerminalFactory.getDefault()
         val terminals = factory.terminals().list()
         if (terminals.isEmpty()) throw Exception("Không tìm thấy đầu đọc thẻ!")
@@ -137,27 +122,23 @@ object CardManager {
         isConnectedState = true
         startCardWatcher(terminal = terminal)
 
-        val empty = isCardEmpty()
-        return if (empty) {
-            isConnectedEmpty = true
-            connectedDbId = null
+        val blank = isCardBlank()
+        return if (blank) {
             connectedCardLabel = "Đang cắm: Thẻ trắng (Chưa tạo)"
-            InlineConnectResult(isEmpty = true)
+            CardConnectResult(isBlank = true)
         } else {
-            val secretOk = runCatching { verifySystemSecret() }.getOrDefault(false)
+            val secretOk = runCatching { unlockMasterKeyWithAdminSecret() }.getOrDefault(false)
             if (!secretOk) {
                 disconnect()
                 throw Exception("Thẻ không hợp lệ (sai System Secret)")
             }
-            val dbId = runCatching { getDatabaseId().toIntOrNull() }.getOrNull()
-            isConnectedEmpty = false
-            connectedDbId = dbId
+            val dbId = runCatching { readCardIdFromChip().toIntOrNull() }.getOrNull()
             connectedCardLabel = if (dbId != null) "Đang cắm: Thẻ #$dbId" else "Đang cắm: Thẻ đã kích hoạt"
-            InlineConnectResult(isEmpty = false, dbId = dbId)
+            CardConnectResult(isBlank = false, dbId = dbId)
         }
     }
 
-    fun startCardWatcher(scope: CoroutineScope? = null, terminal: CardTerminal) {
+    fun startCardWatcher(terminal: CardTerminal) {
         watcherJob?.cancel()
         isWatcherPaused = false
         watcherJob = watcherScope.launch {
@@ -185,11 +166,6 @@ object CardManager {
         return ch.transmit(cmd)
     }
 
-    fun sendCommand(cla: Int, ins: Int, p1: Int, p2: Int, data: ByteArray): ResponseAPDU {
-        val cmd = CommandAPDU(cla, ins, p1, p2, data)
-        return sendApdu(cmd)
-    }
-
     private fun interpretSW(sw: Int): String {
         return when (sw) {
             0x9000 -> "Success"
@@ -213,7 +189,8 @@ object CardManager {
 
         return resp.data.joinToString("") { "%02X".format(it) }
     }
-    fun getDatabaseId(): String {
+
+    fun readCardIdFromChip(): String {
         val cmd = CommandAPDU(0x00, 0x18, 0x00, 0x00)
         val resp = sendApdu(cmd)
         if (resp.sw != 0x9000) {
@@ -225,48 +202,39 @@ object CardManager {
             .trim()
     }
 
-    fun isCardEmpty(): Boolean {
-        // Gửi lệnh INS_CHECK_EMPTY (0x27)
+    fun isCardBlank(): Boolean {
+        // INS_CHECK_EMPTY (0x27): byte đầu tiên = 1 là phôi thẻ trắng, 0 là thẻ đã khởi tạo
         val cmd = CommandAPDU(0x00, 0x27, 0x00, 0x00)
         val resp = sendApdu(cmd)
 
         if (resp.sw == 0x9000 && resp.data.isNotEmpty()) {
-            // Byte đầu tiên: 1 là Empty, 0 là Not Empty
             return resp.data[0] == 0x01.toByte()
         }
-        return false // Mặc định coi như không empty để an toàn
+        return false
     }
-    fun verifySystemSecret(): Boolean {
-        // Lấy chuỗi bí mật đã load từ .env
-        val secretBytes = SYSTEM_SECRET_STRING.toByteArray(Charsets.UTF_8)
 
-        //  Ma hoa secret truoc khi gui
+    fun unlockMasterKeyWithAdminSecret(): Boolean {
+        val secretBytes = SYSTEM_SECRET_STRING.toByteArray(Charsets.UTF_8)
         val encryptedSecret = encryptTransportBlock(secretBytes)
 
-        // Giả sử bạn quy định INS = 0x0A là lệnh Verify Secret (Bạn phải khớp mã này với Applet)
-        // Cấu trúc lệnh: [CLA, INS, P1, P2, DATA]
+        // INS_VERIFY_SECRET (0x0A): mở khóa Master Key qua KEK quản trị trong phiên làm việc hiện tại
         val cmd = CommandAPDU(0x00, 0x0A, 0x00, 0x00, encryptedSecret)
-
         val resp = sendApdu(cmd)
-
-        // Nếu thẻ trả về 0x9000 nghĩa là Secret đúng -> Đã đăng nhập quyền hệ thống
         return resp.sw == 0x9000
     }
-    //----------------------------------------------------------------------------------------------------------------------
+
     fun createPinOnCard(pinBytes: ByteArray): Boolean {
-        // Lấy bytes của Secret
         val secretBytes = SYSTEM_SECRET_STRING.toByteArray(Charsets.UTF_8)
 
-        //  Ma hoa PIN va Secret truoc khi gui
         val encryptedPin = encryptTransportBlock(pinBytes)       // 16 bytes
         val encryptedSecret = encryptTransportBlock(secretBytes) // 16 bytes
 
-        // Build APDU Data: [EncryptedPIN (16)] [EncryptedSecret (16)]
+        // APDU Data: [EncryptedPIN (16)] [EncryptedSecret (16)]
         val buffer = ByteArray(encryptedPin.size + encryptedSecret.size)
         System.arraycopy(encryptedPin, 0, buffer, 0, encryptedPin.size)
         System.arraycopy(encryptedSecret, 0, buffer, encryptedPin.size, encryptedSecret.size)
 
-        // Gửi lệnh 0x01 (INS_CREATE_PIN)
+        // INS_CREATE_PIN (0x01)
         val cmd = CommandAPDU(0x00, 0x01, 0x00, 0x00, buffer)
         val resp = sendApdu(cmd)
 
@@ -277,7 +245,6 @@ object CardManager {
             throw Exception("Failed to create PIN. SW=$swHex")
         }
     }
-    //------------------------------------------------------------------------------------------------------------------
 
     fun verifyPinOnCard(pinBytes: ByteArray): Boolean {
         val encryptedPin = encryptTransportBlock(pinBytes)
@@ -293,18 +260,13 @@ object CardManager {
         }
     }
 
-    //--------------------------------------------------------------
     fun setBackendPublicKeyOnCard(backendPubKeyFormatted: String): Boolean {
-        println("DEBUG: Setting backend public key: $backendPubKeyFormatted")
-
         val parts = backendPubKeyFormatted.split(":")
         if (parts.size != 4) {
             throw IllegalArgumentException("Invalid backend public key format")
         }
 
-        val modLen = parts[0].toInt()
         val modulusHex = parts[1]
-        val expLen = parts[2].toInt()
         val exponentHex = parts[3]
 
         var modulus = modulusHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -312,14 +274,12 @@ object CardManager {
 
         if (modulus.isNotEmpty() && modulus[0] == 0x00.toByte()) {
             modulus = modulus.copyOfRange(1, modulus.size)
-            println("DEBUG: Removed leading zero from modulus, new size: ${modulus.size}")
         }
         if (exponent.isNotEmpty() && exponent[0] == 0x00.toByte()) {
             exponent = exponent.copyOfRange(1, exponent.size)
-            println("DEBUG: Removed leading zero from exponent, new size: ${exponent.size}")
         }
 
-        // Format cho thẻ: [modLen_byte][modulus][expLen_byte][exponent]
+        // Format cho thẻ: [modLen(1)][modulus][expLen(1)][exponent]
         val keyBuffer = ByteArray(1 + modulus.size + 1 + exponent.size)
         var pos = 0
 
@@ -330,9 +290,6 @@ object CardManager {
         keyBuffer[pos++] = exponent.size.toByte()
         System.arraycopy(exponent, 0, keyBuffer, pos, exponent.size)
 
-        println("DEBUG: Backend key buffer size: ${keyBuffer.size} bytes")
-        println("DEBUG: Buffer hex: ${keyBuffer.joinToString(" ") { "%02X".format(it) }}")
-
         val cmd = CommandAPDU(0x00, 0x16, 0x00, 0x00, keyBuffer)
         val resp = sendApdu(cmd)
 
@@ -341,28 +298,19 @@ object CardManager {
             throw Exception("Failed to set backend public key. SW=$swHex")
         }
 
-        println("DEBUG: Backend public key set successfully")
         return true
     }
 
-    fun isCardInfoExists(): Boolean {
-        // Sử dụng INS_GET_INFO = 0x05 để kiểm tra xem có info không
-        val cmd = CommandAPDU(0x00, 0x05, 0x00, 0x00)
-        val resp = sendApdu(cmd)
-        return resp.sw == 0x9000 // Thẻ có info/cardModel đã tồn tại
-    }
-
     fun updateAvatarOnCard(avatarBytes: ByteArray): Boolean {
-        val MAX_LEN = 240  // <=255 để trừ hao header APDU
+        val maxChunkLen = 240
         var offset = 0
         while (offset < avatarBytes.size) {
-            val chunkSize = minOf(MAX_LEN, avatarBytes.size - offset)
+            val chunkSize = minOf(maxChunkLen, avatarBytes.size - offset)
             val chunk = avatarBytes.copyOfRange(offset, offset + chunkSize)
-            // Gửi param offset vào P1, P2
-            val cmd = javax.smartcardio.CommandAPDU(
+            val cmd = CommandAPDU(
                 0x00, 0x10,
-                (offset shr 8) and 0xFF,    // P1: high byte
-                offset and 0xFF,            // P2: low byte
+                (offset shr 8) and 0xFF,
+                offset and 0xFF,
                 chunk
             )
             val resp = sendApdu(cmd)
@@ -375,108 +323,56 @@ object CardManager {
         return true
     }
 
-    // ======================================================================
-    // THÊM CHỨC NĂNG ĐỌC/CẬP NHẬT INFO CHỦ THẺ THEO APPLET PARKCARD
-    // ======================================================================
-
-    /**
-     * Đọc thông tin chủ thẻ (dạng CardInfo) theo contract applet ParkCard
-     */
-    fun readCardInfo(): CardInfo {
-        val card = activeCard ?: throw Exception("No card connected!")
-        val ch = activeChannel ?: throw Exception("No card channel!")
-        val apdu = CommandAPDU(0x00, 0x05, 0x00, 0x00)
-        val resp = ch.transmit(apdu)
-        if (resp.sw != 0x9000) throw Exception("Lỗi đọc thẻ. SW: ${String.format("%04X", resp.sw)}")
-        val buf = resp.data
-        var offset = 0
-        fun field(): String {
-            val len = buf[offset].toInt()
-            val v = buf.copyOfRange(offset + 1, offset + 1 + len).toString(Charsets.UTF_8)
-            offset += 1 + len
-            return v
-        }
-        val idCard = field()
-        val fullName = field()
-        val dob = field()
-        val address = field()
-        val phone = field()
-        val expired = field()
-        val pin = field()
-        return CardInfo(idCard, fullName, dob, address, phone, pin, ByteArray(0))
-    }
-
-    //------------------------------------------------------------------------------------------------------------------
     fun buildUpdateInfoBuffer(
-        msgBytes: ByteArray,
-        sigBytes: ByteArray,
+        backendCmdBytes: ByteArray,
+        backendSigBytes: ByteArray,
         fullName: String,
         dateOfBirth: String,
         address: String,
         phoneNumber: String
     ): ByteArray {
-        // Encode strings first
         val fnBytes = fullName.encodeToByteArray()
         val dobBytes = dateOfBirth.encodeToByteArray()
         val addrBytes = address.encodeToByteArray()
         val phoneBytes = phoneNumber.encodeToByteArray()
 
-        val totalSize = 2 + msgBytes.size + 2 + sigBytes.size +
-                1 + fnBytes.size + 1 + dobBytes.size +
-                1 + addrBytes.size + 1 + phoneBytes.size
+        val totalSize = 2 + backendCmdBytes.size + 2 + backendSigBytes.size +
+            1 + fnBytes.size + 1 + dobBytes.size +
+            1 + addrBytes.size + 1 + phoneBytes.size
 
         val buf = ByteArray(totalSize)
         var pos = 0
 
-        // msgLen
-        buf[pos++] = (msgBytes.size shr 8).toByte()
-        buf[pos++] = msgBytes.size.toByte()
-        // msg
-        msgBytes.copyInto(buf, pos)
-        pos += msgBytes.size
+        buf[pos++] = (backendCmdBytes.size shr 8).toByte()
+        buf[pos++] = backendCmdBytes.size.toByte()
+        backendCmdBytes.copyInto(buf, pos)
+        pos += backendCmdBytes.size
 
-        // sigLen
-        buf[pos++] = (sigBytes.size shr 8).toByte()
-        buf[pos++] = sigBytes.size.toByte()
-        // sig
-        sigBytes.copyInto(buf, pos)
-        pos += sigBytes.size
+        buf[pos++] = (backendSigBytes.size shr 8).toByte()
+        buf[pos++] = backendSigBytes.size.toByte()
+        backendSigBytes.copyInto(buf, pos)
+        pos += backendSigBytes.size
 
-        // fullName
         buf[pos++] = fnBytes.size.toByte()
         fnBytes.copyInto(buf, pos)
         pos += fnBytes.size
 
-        // dateOfBirth
         buf[pos++] = dobBytes.size.toByte()
         dobBytes.copyInto(buf, pos)
         pos += dobBytes.size
 
-        // address
         buf[pos++] = addrBytes.size.toByte()
         addrBytes.copyInto(buf, pos)
         pos += addrBytes.size
 
-        // phoneNumber
         buf[pos++] = phoneBytes.size.toByte()
         phoneBytes.copyInto(buf, pos)
-        pos += phoneBytes.size
-
-        println("=== BUFFER CHECK ===")
-        println("Buffer[0-1] msgLen: ${String.format("%02X %02X", buf[0], buf[1])}")
-        val sigLenPos = 2 + msgBytes.size
-        println("Buffer[$sigLenPos-${sigLenPos+1}] sigLen: ${String.format("%02X %02X", buf[sigLenPos], buf[sigLenPos+1])}")
-        val fnLenPos = sigLenPos + 2 + sigBytes.size
-        println("Buffer[$fnLenPos] fnLen: ${String.format("%02X", buf[fnLenPos])}")
 
         return buf
     }
 
-    //----------------------------------------------------------------------------------
     fun updateCardInfoToCard(buffer: ByteArray): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
-
-        // Gửi toàn bộ buffer 1 lần
         val cmd = CommandAPDU(0x00, 0x04, 0x00, 0x00, buffer)
         val resp = ch.transmit(cmd)
 
@@ -485,36 +381,32 @@ object CardManager {
         }
         return true
     }
-    //----------------------------------------------------------------------------------
+
     fun updatePinOnCard(
-        messageBytes: ByteArray,
-        sigBytes: ByteArray,
+        backendCmdBytes: ByteArray,
+        backendSigBytes: ByteArray,
         newPin: String
     ): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
-
         val pinBytes = newPin.toByteArray(Charsets.UTF_8)
 
-        // DA SUA: Ma hoa PIN truoc khi gui
-        // encryptedPin la 16 bytes
+        // Mã hóa khối PIN 16 bytes bằng Transport Key trước khi gửi xuống chip
         val encryptedPin = encryptTransportBlock(pinBytes)
 
-        // Buffer: [msgLen(2)][msg][sigLen(2)][sig][EncryptedPIN (16 bytes)]
-        // Luu y: Khong can byte length cho PIN nua vi block encrypted co dinh 16 bytes
-        val buffer = ByteArray(2 + messageBytes.size + 2 + sigBytes.size + encryptedPin.size)
+        // Buffer: [cmdLen(2)][backendCmd][sigLen(2)][backendSig][EncryptedPIN (16 bytes)]
+        val buffer = ByteArray(2 + backendCmdBytes.size + 2 + backendSigBytes.size + encryptedPin.size)
         var pos = 0
 
-        buffer[pos++] = (messageBytes.size shr 8).toByte()
-        buffer[pos++] = messageBytes.size.toByte()
-        messageBytes.copyInto(buffer, pos)
-        pos += messageBytes.size
+        buffer[pos++] = (backendCmdBytes.size shr 8).toByte()
+        buffer[pos++] = backendCmdBytes.size.toByte()
+        backendCmdBytes.copyInto(buffer, pos)
+        pos += backendCmdBytes.size
 
-        buffer[pos++] = (sigBytes.size shr 8).toByte()
-        buffer[pos++] = sigBytes.size.toByte()
-        sigBytes.copyInto(buffer, pos)
-        pos += sigBytes.size
+        buffer[pos++] = (backendSigBytes.size shr 8).toByte()
+        buffer[pos++] = backendSigBytes.size.toByte()
+        backendSigBytes.copyInto(buffer, pos)
+        pos += backendSigBytes.size
 
-        // Copy khoi ma hoa vao buffer
         encryptedPin.copyInto(buffer, pos)
 
         val cmd = CommandAPDU(0x00, 0x03, 0x00, 0x00, buffer)
@@ -525,7 +417,7 @@ object CardManager {
         }
         return true
     }
-    //--------------------------------------------------------------------------------------------------
+
     fun getMoneyFromCard(): Long {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
@@ -539,28 +431,28 @@ object CardManager {
         val moneyStr = String(resp.data, Charsets.UTF_8).trim()
         return moneyStr.toLongOrNull() ?: 0L
     }
+
     fun updateMoneyOnCard(
-        messageBytes: ByteArray,
-        sigBytes: ByteArray,
+        backendCmdBytes: ByteArray,
+        backendSigBytes: ByteArray,
         newMoney: String
     ): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
-
         val moneyBytes = newMoney.toByteArray(Charsets.UTF_8)
 
-        // Buffer: [msgLen(2)][msg][sigLen(2)][sig][money]
-        val buffer = ByteArray(2 + messageBytes.size + 2 + sigBytes.size + moneyBytes.size)
+        // Buffer: [cmdLen(2)][backendCmd][sigLen(2)][backendSig][money]
+        val buffer = ByteArray(2 + backendCmdBytes.size + 2 + backendSigBytes.size + moneyBytes.size)
         var pos = 0
 
-        buffer[pos++] = (messageBytes.size shr 8).toByte()
-        buffer[pos++] = messageBytes.size.toByte()
-        messageBytes.copyInto(buffer, pos)
-        pos += messageBytes.size
+        buffer[pos++] = (backendCmdBytes.size shr 8).toByte()
+        buffer[pos++] = backendCmdBytes.size.toByte()
+        backendCmdBytes.copyInto(buffer, pos)
+        pos += backendCmdBytes.size
 
-        buffer[pos++] = (sigBytes.size shr 8).toByte()
-        buffer[pos++] = sigBytes.size.toByte()
-        sigBytes.copyInto(buffer, pos)
-        pos += sigBytes.size
+        buffer[pos++] = (backendSigBytes.size shr 8).toByte()
+        buffer[pos++] = backendSigBytes.size.toByte()
+        backendSigBytes.copyInto(buffer, pos)
+        pos += backendSigBytes.size
 
         moneyBytes.copyInto(buffer, pos)
 
@@ -573,31 +465,27 @@ object CardManager {
         return true
     }
 
-    fun signDataWithCard(data: ByteArray): ByteArray {
+    fun signChallengeWithCardRsa(challengeBytes: ByteArray): ByteArray {
         val ch = activeChannel ?: throw Exception("No card channel!")
-        val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, data) // INS_CREATE_SIGNATURE
+        val cmd = CommandAPDU(0x00, 0x12, 0x00, 0x00, challengeBytes) // INS_SIGN_WITH_CARD_KEY (0x12)
         val resp = ch.transmit(cmd)
         if (resp.sw != 0x9000) {
             throw Exception("Sign failed. SW=${String.format("%04X", resp.sw)}")
         }
         return resp.data
     }
-    //------------------------------------------------------------------------------------------------------------------
-    fun updateExpiredOnCard(
-        messageBytes: ByteArray,
-        sigBytes: ByteArray,
-        newExpired: String
-    ): Boolean {
+
+    fun writeMonthlyPassExpiryToCard(newExpiryDate: String): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        val normalizedExpired = if (Regex("""^\d{2}/\d{2}/\d{4}$""").matches(newExpired.trim())) {
-            val parts = newExpired.trim().split("/")
+        val normalizedExpired = if (Regex("""^\d{2}/\d{2}/\d{4}$""").matches(newExpiryDate.trim())) {
+            val parts = newExpiryDate.trim().split("/")
             "${parts[2]}-${parts[1]}-${parts[0]}"
         } else {
-            newExpired.trim()
+            newExpiryDate.trim()
         }
         val expiredBytes = normalizedExpired.toByteArray(Charsets.UTF_8)
-        val cmd = CommandAPDU(0x00, 0x08, 0x00, 0x00, expiredBytes) // INS_UPDATE_EXPIRED
+        val cmd = CommandAPDU(0x00, 0x08, 0x00, 0x00, expiredBytes) // INS_UPDATE_EXPIRED (0x08)
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
@@ -605,34 +493,28 @@ object CardManager {
         }
         return true
     }
-    //------------------------------------------------------------------------------------------------------------------
-    fun resetPinOnCard(messageBytes: ByteArray, sigBytes: ByteArray): Boolean {
+
+    fun resetPinTriesOnCard(backendCmdBytes: ByteArray, backendSigBytes: ByteArray): Boolean {
         val ch = activeChannel ?: throw Exception("No card channel!")
 
-        // Build buffer: [msgLen(2)][message][sigLen(2)][signature]
-        val buffer = ByteArray(2 + messageBytes.size + 2 + sigBytes.size)
+        // Buffer: [cmdLen(2)][backendCmd][sigLen(2)][backendSig]
+        val buffer = ByteArray(2 + backendCmdBytes.size + 2 + backendSigBytes.size)
         var offset = 0
 
-        // Message length (2 bytes)
-        buffer[offset++] = ((messageBytes.size shr 8) and 0xFF).toByte()
-        buffer[offset++] = (messageBytes.size and 0xFF).toByte()
+        buffer[offset++] = ((backendCmdBytes.size shr 8) and 0xFF).toByte()
+        buffer[offset++] = (backendCmdBytes.size and 0xFF).toByte()
+        System.arraycopy(backendCmdBytes, 0, buffer, offset, backendCmdBytes.size)
+        offset += backendCmdBytes.size
 
-        // Message
-        System.arraycopy(messageBytes, 0, buffer, offset, messageBytes.size)
-        offset += messageBytes.size
+        buffer[offset++] = ((backendSigBytes.size shr 8) and 0xFF).toByte()
+        buffer[offset++] = (backendSigBytes.size and 0xFF).toByte()
+        System.arraycopy(backendSigBytes, 0, buffer, offset, backendSigBytes.size)
 
-        // Signature length (2 bytes)
-        buffer[offset++] = ((sigBytes.size shr 8) and 0xFF).toByte()
-        buffer[offset++] = (sigBytes.size and 0xFF).toByte()
-
-        // Signature
-        System.arraycopy(sigBytes, 0, buffer, offset, sigBytes.size)
-
-        val cmd = CommandAPDU(0x00, 0x09, 0x00, 0x00, buffer) // INS_RESET_PIN
+        val cmd = CommandAPDU(0x00, 0x09, 0x00, 0x00, buffer) // INS_RESET_PIN (0x09): khôi phục bộ đếm thử PIN về 3
         val resp = ch.transmit(cmd)
 
         if (resp.sw != 0x9000) {
-            throw Exception("Reset PIN failed. SW=${String.format("%04X", resp.sw)}")
+            throw Exception("Reset PIN tries failed. SW=${String.format("%04X", resp.sw)}")
         }
         return true
     }

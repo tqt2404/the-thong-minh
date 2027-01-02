@@ -22,7 +22,7 @@ import utils.CardManager
 import java.util.Base64
 
 @Composable
-fun UserUpdatePinScreen(
+fun ChangePinScreen(
     navigator: Navigator,
     repository: CardRepository,
     forceFirstTime: Boolean = false
@@ -66,8 +66,8 @@ fun UserUpdatePinScreen(
                     if (tries == 0) {
                         withContext(Dispatchers.IO) {
                             runCatching {
-                                val id = CardManager.getDatabaseId().toIntOrNull() ?: return@runCatching
-                                val (mB64, sB64) = CardManager.signPinLocked(id)
+                                val id = CardManager.readCardIdFromChip().toIntOrNull() ?: return@runCatching
+                                val (mB64, sB64) = CardManager.buildSignedPinLockProof(id)
                                 repository.markPinLocked(id, mB64, sB64)
                             }
                         }
@@ -80,12 +80,12 @@ fun UserUpdatePinScreen(
                 }
 
                 withContext(Dispatchers.IO) {
-                    val dbId = CardManager.getDatabaseId()
+                    val dbId = CardManager.readCardIdFromChip()
                     val idInt = dbId.toIntOrNull() ?: throw Exception("Không đọc được ID thẻ từ chip")
                     val timestamp = System.currentTimeMillis()
                     val txMessage = "update_pin:$dbId:$newPin:$timestamp"
                     val txMessageBytes = txMessage.toByteArray(Charsets.UTF_8)
-                    val cardSignature = CardManager.signDataWithCard(txMessageBytes)
+                    val cardSignature = CardManager.signChallengeWithCardRsa(txMessageBytes)
                     val msgB64 = Base64.getEncoder().encodeToString(txMessageBytes)
                     val sigB64 = Base64.getEncoder().encodeToString(cardSignature)
 
@@ -99,13 +99,13 @@ fun UserUpdatePinScreen(
                         throw Exception(response.message.ifBlank { "Xác thực giao dịch trên hệ thống thất bại" })
                     }
 
-                    // Đổi PIN trên chip và đảm bảo đồng bộ trạng thái lên DB
-                    CardManager.updatePinOnCardDirect(newPin)
+                    // Đổi PIN trực tiếp trên chip và đồng bộ trạng thái lên máy chủ
+                    CardManager.changeUserPinInSession(newPin)
                     repository.markPinChanged(idInt, newPin, msgB64, sigB64).getOrThrow()
                 }
 
                 if (forceFirstTime) {
-                    navigator.navigateTo(Screen.ViewInfo)
+                    navigator.navigateTo(Screen.MemberInfo)
                 } else {
                     successText = "Đổi PIN thành công! Vui lòng sử dụng mã PIN mới từ lần đăng nhập sau."
                     currentPin = ""

@@ -1,8 +1,5 @@
 package com.example.security
 
-import com.example.db.*
-import com.example.model.*
-
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.auth.jwt.*

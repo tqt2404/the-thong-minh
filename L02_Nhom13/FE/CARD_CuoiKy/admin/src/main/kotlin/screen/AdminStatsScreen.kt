@@ -25,7 +25,7 @@ import data.api.AdminStatsResponse
 import data.repository.CardRepository
 import kotlinx.coroutines.launch
 import ui.*
-import util.formatVnAmount
+import utils.formatVnAmount
 
 @Composable
 fun AdminStatsScreen(repository: CardRepository) {

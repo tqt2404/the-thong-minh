@@ -1,17 +1,15 @@
 package com.example.routes
 
-import com.example.db.*
-import com.example.model.*
-import com.example.security.*
-
+import com.example.db.AdminDAO
+import com.example.model.AdminLoginRequest
+import com.example.model.AdminLoginResponse
+import com.example.security.JwtUtil
+import com.example.security.PasswordUtil
+import io.ktor.http.*
 import io.ktor.server.application.*
-import io.ktor.server.routing.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
-import io.ktor.server.auth.*
-import io.ktor.http.*
-import io.ktor.server.auth.jwt.*
-import com.example.security.PasswordUtil
+import io.ktor.server.routing.*
 
 fun Application.configureRouting() {
     routing {
@@ -27,7 +25,7 @@ fun Application.configureRouting() {
         }
 
         cardRoutes()
-        updatePinRoutes()
+        pinVerifyRoutes()
         cardAuthRoutes()
         parkRoutes()
         zaloPayRoutes(this@configureRouting.environment.config)

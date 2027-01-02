@@ -278,7 +278,7 @@ fun darkScrollbarStyle(): ScrollbarStyle = defaultScrollbarStyle().copy(
 )
 
 @Composable
-fun lightTextFieldColors() = TextFieldDefaults.outlinedTextFieldColors(
+fun darkTextFieldColors() = TextFieldDefaults.outlinedTextFieldColors(
     textColor = ParkColors.TextPrimary,
     disabledTextColor = ParkColors.TextSecondary,
     backgroundColor = ParkColors.Background,
@@ -322,7 +322,7 @@ fun AppTextField(
             readOnly = readOnly,
             isError = errorText != null,
             shape = RoundedCornerShape(10.dp),
-            colors = lightTextFieldColors(),
+            colors = darkTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
         if (!errorText.isNullOrBlank()) {

@@ -187,7 +187,7 @@ fun PinConfirmDialog(
                     onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 6) onPinChange(it) },
                     label = { Text("Mã PIN (6 chữ số)") },
                     visualTransformation = PasswordVisualTransformation(),
-                    colors = ui.lightTextFieldColors(),
+                    colors = ui.darkTextFieldColors(),
                     shape = RoundedCornerShape(10.dp),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

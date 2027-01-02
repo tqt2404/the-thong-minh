@@ -26,7 +26,7 @@ import data.api.GameUpsertRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.launch
 import ui.*
-import util.formatVnAmount
+import utils.formatVnAmount
 
 @Composable
 fun ManageGamesScreen(repository: CardRepository) {
@@ -226,7 +226,7 @@ fun ManageGamesScreen(repository: CardRepository) {
                         onValueChange = { if (it.length <= 100) nameInput = it },
                         label = { Text("Tên trò chơi") },
                         singleLine = true,
-                        colors = lightTextFieldColors(),
+                        colors = darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -235,7 +235,7 @@ fun ManageGamesScreen(repository: CardRepository) {
                         onValueChange = { if (it.all { c -> c.isDigit() } && it.length <= 8) priceInput = it },
                         label = { Text("Giá vé lượt (VNĐ)") },
                         singleLine = true,
-                        colors = lightTextFieldColors(),
+                        colors = darkTextFieldColors(),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     )

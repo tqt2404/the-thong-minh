@@ -1,8 +1,8 @@
 package com.example.routes
 
-import com.example.db.*
-import com.example.security.*
-
+import com.example.db.CardDAO
+import com.example.security.CardRsaVerifier
+import com.example.security.CardVerifyResult
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -33,6 +33,7 @@ fun Route.cardAuthRoutes() {
                 val cardIdInt = req.cardId.toIntOrNull()
                     ?: return@post call.respond(HttpStatusCode.BadRequest, VerifyCardAuthResponse(false, "Invalid card ID"))
 
+                // Kiểm tra trước trạng thái thẻ để trả kèm status và lockReason chi tiết trong VerifyCardAuthResponse
                 val card = CardDAO.findById(cardIdInt)
                     ?: return@post call.respond(HttpStatusCode.NotFound, VerifyCardAuthResponse(false, "Thẻ chưa đăng ký trên hệ thống"))
 
@@ -44,14 +45,14 @@ fun Route.cardAuthRoutes() {
                     )
                 }
 
-                val verified = SignatureUtil.verifySignedCardAction(
+                val verified = CardRsaVerifier.verifyCardSignedAction(
                     cardId = cardIdInt,
                     expectedAction = "auth",
                     msgB64 = req.message,
                     sigB64 = req.signature,
                     requireActive = true,
-                    minParts = 3,
-                    context = "CARD_AUTH"
+                    expectedParts = 3,
+                    replayScope = "CARD_AUTH"
                 )
                 if (verified is CardVerifyResult.Fail) {
                     return@post call.respond(verified.status, VerifyCardAuthResponse(false, verified.error))

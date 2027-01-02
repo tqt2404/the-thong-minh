@@ -4,13 +4,12 @@ import androidx.compose.runtime.setValue
 
 enum class Screen {
     ConnectCard,
-    Login,
+    ParkKiosk,
     ForceChangePin,
-    FeatureMenu,
-    ViewInfo,
-    PayMonthlyTicket,
+    MemberInfo,
+    MonthlyPass,
     TopUpZaloPay,
-    UserUpdatePin,
+    ChangePin,
     CardHistory
 }
 
