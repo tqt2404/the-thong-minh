@@ -1,8 +1,5 @@
 package com.example.security
 
-import com.example.db.*
-import com.example.model.*
-
 object JwtConfig {
     const val secret = "change-this-secret"
     const val issuer = "card-be"

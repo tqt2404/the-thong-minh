@@ -14,14 +14,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import component.EntryExitTab
-import component.LoginTab
+import component.GateAndGamesTab
+import component.MemberPinLoginTab
 import data.repository.CardRepository
 import ui.*
 import utils.CardManager
 
 @Composable
-fun LoginScreen(navigator: Navigator, repository: CardRepository) {
+fun ParkKioskScreen(navigator: Navigator, repository: CardRepository) {
     var selectedTab by remember { mutableStateOf(0) }
     val tabs = listOf("Vào/Ra khu vui chơi", "Đăng nhập")
 
@@ -90,8 +90,8 @@ fun LoginScreen(navigator: Navigator, repository: CardRepository) {
                 Spacer(modifier = Modifier.height(24.dp))
 
                 when (selectedTab) {
-                    0 -> EntryExitTab(repository)
-                    1 -> LoginTab(navigator)
+                    0 -> GateAndGamesTab(repository)
+                    1 -> MemberPinLoginTab(navigator)
                 }
             }
         }

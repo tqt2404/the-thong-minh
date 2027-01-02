@@ -6,7 +6,6 @@ import androidx.compose.runtime.setValue
 import cafe.adriel.voyager.core.model.ScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
 import data.model.AuthRequest
-import data.model.AuthResponse
 import data.repository.LoginRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +20,7 @@ sealed class LoginUiState {
     data class Error(val msg: String) : LoginUiState()
 }
 
-class LoginScreenModel(
+class LoginViewModel(
     private val loginRepository: LoginRepository
 ) : ScreenModel {
 

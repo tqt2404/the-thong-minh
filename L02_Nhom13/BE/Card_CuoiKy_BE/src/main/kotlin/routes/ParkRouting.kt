@@ -1,13 +1,11 @@
 package com.example.routes
 
 import com.example.db.*
-import com.example.model.*
 import com.example.security.*
 
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
-import io.ktor.server.auth.jwt.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -15,8 +13,6 @@ import kotlinx.serialization.Serializable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.transaction
-import java.time.LocalDateTime
-import java.util.Base64
 
 @Serializable
 data class CardStatusResponse(
@@ -221,14 +217,14 @@ fun Route.parkRoutes() {
         val id = call.intIdParam()
             ?: return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Invalid card ID"))
         val req = runCatching { call.receive<PinLockedRequest>() }.getOrNull()
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = id,
             expectedAction = "pin_locked",
             msgB64 = req?.message,
             sigB64 = req?.signature,
             requireActive = false,
-            minParts = 3,
-            context = "PIN_LOCKED"
+            expectedParts = 3,
+            replayScope = "PIN_LOCKED"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -247,14 +243,14 @@ fun Route.parkRoutes() {
         if (!Regex("^\\d{6}$").matches(req.newPin)) {
             return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Mã PIN mới phải gồm đúng 6 chữ số"))
         }
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = id,
             expectedAction = "update_pin",
             msgB64 = req.message,
             sigB64 = req.signature,
             requireActive = true,
-            minParts = 4,
-            context = "PIN_CHANGED"
+            expectedParts = 4,
+            replayScope = "PIN_CHANGED"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, mapOf("error" to verified.error))
@@ -264,19 +260,19 @@ fun Route.parkRoutes() {
             return@post call.respond(HttpStatusCode.BadRequest, mapOf("error" to "Message mismatch"))
         }
 
-        CardDAO.markPinChanged(id)
+        CardDAO.clearMustChangePin(id)
         call.respond(mapOf("success" to true))
     }
 
     post("/gate/entry") {
         val req = call.receive<GateActionRequest>()
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = if (req.isMonthlyPass) "gate_in" else "pay",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = if (req.isMonthlyPass) 3 else 4,
-            context = "GATE_ENTRY"
+            expectedParts = if (req.isMonthlyPass) 3 else 4,
+            replayScope = "GATE_ENTRY"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, GateActionResponse(false, verified.error))
@@ -329,13 +325,13 @@ fun Route.parkRoutes() {
 
     post("/gate/exit") {
         val req = call.receive<GateActionRequest>()
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = "gate_out",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 3,
-            context = "GATE_EXIT"
+            expectedParts = 3,
+            replayScope = "GATE_EXIT"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, GateActionResponse(false, verified.error))
@@ -363,13 +359,13 @@ fun Route.parkRoutes() {
         if (req.amount != expectedPrice) {
             return@post call.respond(HttpStatusCode.BadRequest, GateActionResponse(false, "Giá gói vé tháng không khớp biểu giá ($expectedPrice đ)"))
         }
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = "buy_monthly",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 5,
-            context = "MONTHLY_PASS"
+            expectedParts = 5,
+            replayScope = "MONTHLY_PASS"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, GateActionResponse(false, verified.error))
@@ -423,13 +419,13 @@ fun Route.parkRoutes() {
             ?: return@post call.respond(HttpStatusCode.BadRequest, PlayGameResponse(false, "Invalid game ID"))
         val req = call.receive<PlayGameRequest>()
 
-        val verified = SignatureUtil.verifySignedCardAction(
+        val verified = CardRsaVerifier.verifyCardSignedAction(
             cardId = req.cardId,
             expectedAction = "play",
             msgB64 = req.message,
             sigB64 = req.signature,
-            minParts = 5,
-            context = "GAME_PLAY"
+            expectedParts = 5,
+            replayScope = "GAME_PLAY"
         )
         if (verified is CardVerifyResult.Fail) {
             return@post call.respond(verified.status, PlayGameResponse(false, verified.error))

@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.api.RetrofitInstance
+import data.api.KtorApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,7 +23,7 @@ import ui.*
 import utils.CardManager
 
 @Composable
-fun LoginTab(navigator: Navigator) {
+fun MemberPinLoginTab(navigator: Navigator) {
     var pin by remember { mutableStateOf("") }
     var isChecking by remember { mutableStateOf(true) }
     var isLoading by remember { mutableStateOf(false) }
@@ -34,13 +34,13 @@ fun LoginTab(navigator: Navigator) {
     var mustChangePin by remember { mutableStateOf(false) }
     var cardDbId by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
-    val repository = RetrofitInstance.cardRepository
+    val repository = KtorApiClient.cardRepository
 
     LaunchedEffect(Unit) {
         isChecking = true
         try {
             val (dbIdInt, tries) = withContext(Dispatchers.IO) {
-                val id = runCatching { CardManager.getDatabaseId().toIntOrNull() }.getOrNull()
+                val id = runCatching { CardManager.readCardIdFromChip().toIntOrNull() }.getOrNull()
                 val t = runCatching { CardManager.getPinTriesRemaining() }.getOrDefault(3)
                 Pair(id, t)
             }
@@ -51,7 +51,7 @@ fun LoginTab(navigator: Navigator) {
                 if (tries == 0) {
                     withContext(Dispatchers.IO) {
                         runCatching {
-                            val (mB64, sB64) = CardManager.signPinLocked(dbIdInt)
+                            val (mB64, sB64) = CardManager.buildSignedPinLockProof(dbIdInt)
                             repository.markPinLocked(dbIdInt, mB64, sB64)
                         }
                     }
@@ -177,7 +177,7 @@ fun LoginTab(navigator: Navigator) {
                                     if (needChange) {
                                         navigator.navigateTo(Screen.ForceChangePin)
                                     } else {
-                                        navigator.navigateTo(Screen.FeatureMenu)
+                                        navigator.navigateTo(Screen.MemberInfo)
                                     }
                                 } else {
                                     triesRemaining = tries
@@ -185,7 +185,7 @@ fun LoginTab(navigator: Navigator) {
                                         cardDbId?.let { id ->
                                             withContext(Dispatchers.IO) {
                                                 runCatching {
-                                                    val (mB64, sB64) = CardManager.signPinLocked(id)
+                                                    val (mB64, sB64) = CardManager.buildSignedPinLockProof(id)
                                                     repository.markPinLocked(id, mB64, sB64)
                                                 }
                                             }

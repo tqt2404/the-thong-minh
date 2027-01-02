@@ -13,4 +13,3 @@ object RetrofitInstance {
     val loginApi: LoginApi by lazy { retrofit.create(LoginApi::class.java) }
     val cardApi: CardApi by lazy { retrofit.create(CardApi::class.java) }
 }
-//http://127.0.0.1:8080

@@ -1,7 +1,5 @@
 package screen
 
-import Navigator
-import Screen
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,19 +13,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import data.model.SignSensitiveOperationRequest
+import data.model.AuthorizeAdminChipCommandRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.*
-import utils.AuthPrefs
 import utils.CardManager
 import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
+fun UnlockCardScreen(repository: CardRepository) {
     var isChecking by remember { mutableStateOf(true) }
     var isProcessing by remember { mutableStateOf(false) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }
@@ -51,7 +48,7 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
                 }
                 noInfoOnCard = resp.sw != 0x9000 || resp.data.all { it == 0.toByte() }
                 if (noInfoOnCard == false) {
-                    isActive = withContext(Dispatchers.IO) { runCatching { CardManager.getDatabaseId().toIntOrNull() }.getOrNull() }
+                    isActive = withContext(Dispatchers.IO) { runCatching { CardManager.readCardIdFromChip().toIntOrNull() }.getOrNull() }
                         ?.let { repository.getCardStatus(it).getOrNull()?.status == "ACTIVE" } == true
                 }
             }
@@ -69,26 +66,23 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
             successText = null
             try {
                 val dbId = withContext(Dispatchers.IO) {
-                    // 1. Mở masterKey bằng System Secret (không cần PIN cũ)
-                    val secretOk = CardManager.verifySystemSecret()
+                    // 1. Mở khóa Master Key bằng Admin Secret (không cần PIN cũ)
+                    val secretOk = CardManager.unlockMasterKeyWithAdminSecret()
                     if (!secretOk) throw Exception("Không thể xác thực thẻ với hệ thống")
 
-                    // 2. Xin chữ ký reset_pin từ Backend -> INS 0x09 (đưa bộ đếm về 3 lần thử)
-                    val token = AuthPrefs.getToken()
-                    val resetResp = repository.signSensitiveOperation(
-                        token,
-                        SignSensitiveOperationRequest(operation = "reset_pin", data = """{"action":"reset_pin"}""")
+                    // 2. Xin chữ ký reset_pin từ Backend -> INS 0x09 (khôi phục bộ đếm thử PIN về 3 lần)
+                    val resetResp = repository.requestBackendSignedChipCommand(
+                        AuthorizeAdminChipCommandRequest(operation = "reset_pin", data = """{"action":"reset_pin"}""")
                     )
-                    CardManager.resetPinOnCard(
+                    CardManager.resetPinTriesOnCard(
                         Base64.getDecoder().decode(resetResp.message),
                         Base64.getDecoder().decode(resetResp.signature)
                     )
 
-                    // 3. Xin chữ ký update_pin -> INS 0x03 (đặt lại PIN mặc định 123456 & wrap lại masterKey)
+                    // 3. Xin chữ ký update_pin -> INS 0x03 (đặt lại PIN mặc định 123456 & wrap lại Master Key)
                     val defaultPin = "123456"
-                    val pinResp = repository.signSensitiveOperation(
-                        token,
-                        SignSensitiveOperationRequest(operation = "update_pin", data = """{"newPin":"$defaultPin"}""")
+                    val pinResp = repository.requestBackendSignedChipCommand(
+                        AuthorizeAdminChipCommandRequest(operation = "update_pin", data = """{"newPin":"$defaultPin"}""")
                     )
                     CardManager.updatePinOnCard(
                         Base64.getDecoder().decode(pinResp.message),
@@ -96,7 +90,7 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
                         defaultPin
                     )
 
-                    CardManager.getDatabaseId().toIntOrNull()
+                    CardManager.readCardIdFromChip().toIntOrNull()
                         ?: throw Exception("Không đọc được ID thẻ từ chip")
                 }
 
@@ -140,8 +134,6 @@ fun UnlockCardScreen(navigator: Navigator, repository: CardRepository) {
     FeatureScreenTemplate(
         title = "Mở khóa thẻ",
         description = "Khôi phục thẻ bị khóa do nhập sai PIN quá 3 lần hoặc quên PIN",
-        onBack = { navigator.navigateTo(Screen.FeatureMenu) },
-        gradientColor = ParkColors.Warning,
         content = {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),

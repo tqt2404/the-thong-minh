@@ -1,13 +1,14 @@
 package data.model
 
-data class SignSensitiveOperationRequest(
+data class AuthorizeAdminChipCommandRequest(
     val operation: String,
     val data: String,
     val cardId: Int? = null,
     val cardMessage: String? = null,
     val cardSignature: String? = null
 )
-data class SignSensitiveOperationResponse(
+
+data class AuthorizeAdminChipCommandResponse(
     val message: String,
     val signature: String
 )

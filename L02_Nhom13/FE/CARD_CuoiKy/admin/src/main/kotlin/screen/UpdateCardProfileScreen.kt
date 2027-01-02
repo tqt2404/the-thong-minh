@@ -1,7 +1,5 @@
 package screen
 
-import Navigator
-import Screen
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -22,14 +19,13 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import component.DatePickerDialog
-import data.model.SignSensitiveOperationRequest
+import data.model.AuthorizeAdminChipCommandRequest
 import data.repository.CardRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image
 import ui.*
-import utils.AuthPrefs
 import utils.CardManager
 import utils.encodeAvatarToByteArray
 import java.time.LocalDate
@@ -38,7 +34,7 @@ import java.util.Base64
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
+fun UpdateCardProfileScreen(cardRepository: CardRepository) {
     var showDatePicker by remember { mutableStateOf(false) }
 
     var isChecking by remember { mutableStateOf(true) }
@@ -96,7 +92,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
         )
     }
 
-    suspend fun readCardInfo() {
+    suspend fun loadCardProfileFromChip() {
         isChecking = true
         errorText = null
         updateStatus = null
@@ -156,30 +152,29 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
             errorText = null
             updateStatus = null
             try {
-                val token = AuthPrefs.getToken()
                 val dbId = withContext(Dispatchers.IO) {
-                    val id = CardManager.getDatabaseId().toIntOrNull()
+                    val id = CardManager.readCardIdFromChip().toIntOrNull()
                         ?: throw Exception("Không đọc được ID thẻ từ chip")
 
-                    // Ký RSA xác thực 2 chiều & rút gọn payload dataJson để không vượt giới hạn short APDU 255B
-                    val cardMsgBytes = "update_info:$id:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
-                    val cardSigBytes = CardManager.signDataWithCard(cardMsgBytes)
-                    val msgB64 = Base64.getEncoder().encodeToString(cardMsgBytes)
-                    val sigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
+                    // Xác thực RSA 2 chiều: thẻ ký thách thức (INS 0x12) -> Backend xác minh & ký lệnh quản trị (INS 0x04)
+                    val cardChallengeBytes = "update_info:$id:${System.currentTimeMillis()}".toByteArray(Charsets.UTF_8)
+                    val cardSigBytes = CardManager.signChallengeWithCardRsa(cardChallengeBytes)
+                    val cardMsgB64 = Base64.getEncoder().encodeToString(cardChallengeBytes)
+                    val cardSigB64 = Base64.getEncoder().encodeToString(cardSigBytes)
 
-                    val req = SignSensitiveOperationRequest(
+                    val req = AuthorizeAdminChipCommandRequest(
                         operation = "update_info",
                         data = """{"cardId":$id}""",
                         cardId = id,
-                        cardMessage = msgB64,
-                        cardSignature = sigB64
+                        cardMessage = cardMsgB64,
+                        cardSignature = cardSigB64
                     )
-                    val sigRes = cardRepository.signSensitiveOperation(token, req)
-                    val messageBytes = Base64.getDecoder().decode(sigRes.message)
-                    val sigBytes = Base64.getDecoder().decode(sigRes.signature)
+                    val sigRes = cardRepository.requestBackendSignedChipCommand(req)
+                    val backendCmdBytes = Base64.getDecoder().decode(sigRes.message)
+                    val backendSigBytes = Base64.getDecoder().decode(sigRes.signature)
                     val buffer = CardManager.buildUpdateInfoBuffer(
-                        msgBytes = messageBytes,
-                        sigBytes = sigBytes,
+                        backendCmdBytes = backendCmdBytes,
+                        backendSigBytes = backendSigBytes,
                         fullName = trimmedName,
                         dateOfBirth = dateOfBirth,
                         address = trimmedAddr,
@@ -216,7 +211,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
             updateStatus = null
             try {
                 withContext(Dispatchers.IO) {
-                    val dbId = CardManager.getDatabaseId().toIntOrNull()
+                    val dbId = CardManager.readCardIdFromChip().toIntOrNull()
                         ?: throw Exception("Không đọc được ID thẻ từ chip")
                     val b64 = Base64.getEncoder().encodeToString(avatarData)
                     cardRepository.updateAvatar(dbId, b64).getOrThrow()
@@ -232,7 +227,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
         }
     }
 
-    LaunchedEffect(Unit) { readCardInfo() }
+    LaunchedEffect(Unit) { loadCardProfileFromChip() }
 
     Column(modifier = Modifier.fillMaxSize().background(ParkColors.Background)) {
         SectionHeader(title = "Cập nhật thông tin", subtitle = "Chỉnh sửa thông tin cá nhân và ảnh đại diện trên thẻ & cơ sở dữ liệu")
@@ -281,7 +276,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                                 leadingIcon = Icons.Rounded.Upload,
                                 enabled = !isProcessing,
                                 onClick = {
-                                    val fileDialog = java.awt.FileDialog(null as? java.awt.Frame, "Chọn ảnh", java.awt.FileDialog.LOAD)
+                                    val fileDialog = java.awt.FileDialog(null as java.awt.Frame?, "Chọn ảnh", java.awt.FileDialog.LOAD)
                                     fileDialog.file = "*.jpg;*.jpeg;*.png;*.bmp"
                                     fileDialog.isVisible = true
                                     fileDialog.file?.let { fileName ->
@@ -345,7 +340,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                                             readOnly = true,
                                             enabled = false,
                                             modifier = Modifier.fillMaxWidth(),
-                                            colors = lightTextFieldColors(),
+                                            colors = darkTextFieldColors(),
                                             shape = RoundedCornerShape(10.dp),
                                             singleLine = true
                                         )
@@ -437,7 +432,7 @@ fun ManageCardScreen(navigator: Navigator, cardRepository: CardRepository) {
                                     text = "Đọc lại thẻ",
                                     leadingIcon = Icons.Rounded.Refresh,
                                     enabled = !isProcessing,
-                                    onClick = { scope.launch { readCardInfo() } },
+                                    onClick = { scope.launch { loadCardProfileFromChip() } },
                                     modifier = Modifier.weight(1f)
                                 )
                                 PrimaryButton(
@@ -470,7 +465,7 @@ fun FormTextField(
         onValueChange = onValueChange,
         label = { Text(label) },
         modifier = modifier.fillMaxWidth(),
-        colors = lightTextFieldColors(),
+        colors = darkTextFieldColors(),
         shape = RoundedCornerShape(10.dp),
         singleLine = true,
         visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None

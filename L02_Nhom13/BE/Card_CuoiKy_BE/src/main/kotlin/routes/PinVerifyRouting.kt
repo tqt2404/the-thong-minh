@@ -1,7 +1,7 @@
 package com.example.routes
 
-import com.example.security.*
-
+import com.example.security.CardRsaVerifier
+import com.example.security.CardVerifyResult
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.request.*
@@ -23,7 +23,7 @@ data class VerifyUpdatePinResponse(
     val message: String
 )
 
-fun Route.updatePinRoutes() {
+fun Route.pinVerifyRoutes() {
     route("/verify-update-pin") {
         post {
             try {
@@ -34,14 +34,14 @@ fun Route.updatePinRoutes() {
                     return@post call.respond(HttpStatusCode.BadRequest, VerifyUpdatePinResponse(false, "Mã PIN mới phải gồm đúng 6 chữ số"))
                 }
 
-                val verified = SignatureUtil.verifySignedCardAction(
+                val verified = CardRsaVerifier.verifyCardSignedAction(
                     cardId = cardIdInt,
                     expectedAction = "update_pin",
                     msgB64 = req.message,
                     sigB64 = req.signature,
                     requireActive = true,
-                    minParts = 4,
-                    context = "VERIFY_UPDATE_PIN"
+                    expectedParts = 4,
+                    replayScope = "VERIFY_UPDATE_PIN"
                 )
                 if (verified is CardVerifyResult.Fail) {
                     return@post call.respond(verified.status, VerifyUpdatePinResponse(false, verified.error))

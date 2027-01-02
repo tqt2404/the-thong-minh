@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import data.api.RetrofitInstance
+import data.api.KtorApiClient
 import data.repository.CardRepository
 import screen.*
 import ui.*
@@ -39,7 +39,7 @@ import utils.CardManager
 @Composable
 fun App() {
     val navigator = remember { Navigator() }
-    val cardRepository = remember { CardRepository(RetrofitInstance.cardApi) }
+    val cardRepository = remember { KtorApiClient.cardRepository }
 
     ParkTheme {
         Crossfade(
@@ -49,15 +49,14 @@ fun App() {
         ) { screen ->
             when (screen) {
                 Screen.ConnectCard -> ConnectCardScreen(navigator)
-                Screen.Login -> LoginScreen(navigator, cardRepository)
-                Screen.ForceChangePin -> UserUpdatePinScreen(navigator, cardRepository, forceFirstTime = true)
-                Screen.FeatureMenu,
-                Screen.ViewInfo,
-                Screen.PayMonthlyTicket,
+                Screen.ParkKiosk -> ParkKioskScreen(navigator, cardRepository)
+                Screen.ForceChangePin -> ChangePinScreen(navigator, cardRepository, forceFirstTime = true)
+                Screen.MemberInfo,
+                Screen.MonthlyPass,
                 Screen.TopUpZaloPay,
                 Screen.CardHistory,
-                Screen.UserUpdatePin -> UserWorkspaceShell(
-                    currentScreen = if (screen == Screen.FeatureMenu) Screen.ViewInfo else screen,
+                Screen.ChangePin -> UserWorkspaceShell(
+                    currentScreen = screen,
                     navigator = navigator,
                     cardRepository = cardRepository
                 )
@@ -109,11 +108,11 @@ private fun UserWorkspaceShell(
                     modifier = Modifier.fillMaxSize().verticalScroll(menuScrollState).padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    SidebarNavItem("Thẻ thành viên", Icons.Rounded.Badge, currentScreen == Screen.ViewInfo) { navigator.navigateTo(Screen.ViewInfo) }
+                    SidebarNavItem("Thẻ thành viên", Icons.Rounded.Badge, currentScreen == Screen.MemberInfo) { navigator.navigateTo(Screen.MemberInfo) }
                     SidebarNavItem("Lịch sử thẻ", Icons.Rounded.History, currentScreen == Screen.CardHistory) { navigator.navigateTo(Screen.CardHistory) }
                     SidebarNavItem("Nạp tiền ZaloPay", Icons.Rounded.AccountBalanceWallet, currentScreen == Screen.TopUpZaloPay) { navigator.navigateTo(Screen.TopUpZaloPay) }
-                    SidebarNavItem("Vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.PayMonthlyTicket) { navigator.navigateTo(Screen.PayMonthlyTicket) }
-                    SidebarNavItem("Đổi mã PIN", Icons.Rounded.Password, currentScreen == Screen.UserUpdatePin) { navigator.navigateTo(Screen.UserUpdatePin) }
+                    SidebarNavItem("Vé tháng", Icons.Rounded.EventAvailable, currentScreen == Screen.MonthlyPass) { navigator.navigateTo(Screen.MonthlyPass) }
+                    SidebarNavItem("Đổi mã PIN", Icons.Rounded.Password, currentScreen == Screen.ChangePin) { navigator.navigateTo(Screen.ChangePin) }
                 }
                 VerticalScrollbar(
                     adapter = rememberScrollbarAdapter(menuScrollState),
@@ -124,7 +123,7 @@ private fun UserWorkspaceShell(
 
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton("Cổng & Trò chơi", { navigator.navigateTo(Screen.Login) }, Modifier.fillMaxWidth(), leadingIcon = Icons.Rounded.ArrowBack)
+                SecondaryButton("Cổng & Trò chơi", { navigator.navigateTo(Screen.ParkKiosk) }, Modifier.fillMaxWidth(), leadingIcon = Icons.Rounded.ArrowBack)
                 SecondaryButton(
                     text = "Rút thẻ",
                     onClick = {
@@ -148,11 +147,11 @@ private fun UserWorkspaceShell(
                 }
             ) { active ->
                 when (active) {
-                    Screen.TopUpZaloPay -> UserTopUpZaloPayScreen(cardRepository)
+                    Screen.TopUpZaloPay -> ZaloPayTopUpScreen(cardRepository)
                     Screen.CardHistory -> CardHistoryScreen(cardRepository)
-                    Screen.PayMonthlyTicket -> PayMonthlyTicketScreen(navigator, cardRepository)
-                    Screen.UserUpdatePin -> UserUpdatePinScreen(navigator, cardRepository)
-                    else -> ViewInfoScreen(navigator)
+                    Screen.MonthlyPass -> MonthlyPassScreen(cardRepository)
+                    Screen.ChangePin -> ChangePinScreen(navigator, cardRepository)
+                    else -> MemberInfoScreen()
                 }
             }
         }

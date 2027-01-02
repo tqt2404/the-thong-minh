@@ -1,9 +1,7 @@
 package com.example.db
 
-import com.example.model.*
-
 import org.jetbrains.exposed.sql.Table
-import org.jetbrains.exposed.sql.javatime.datetime // Bắt buộc phải import dòng này!
+import org.jetbrains.exposed.sql.javatime.datetime
 
 object AdminTable : Table("admins") {
     val id = varchar("id", 36)

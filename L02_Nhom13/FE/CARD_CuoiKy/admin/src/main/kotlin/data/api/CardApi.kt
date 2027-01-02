@@ -1,11 +1,11 @@
 package data.api
 
-import data.model.SignSensitiveOperationRequest
-import data.model.SignSensitiveOperationResponse
+import data.model.AuthorizeAdminChipCommandRequest
+import data.model.AuthorizeAdminChipCommandResponse
 import retrofit2.Response
 import retrofit2.http.*
 
-data class CreateCardResponse(val id: Int)
+data class CreatedIdResponse(val id: Int)
 data class UpdatePublicKeyRequest(val id: Int, val publicKey: String)
 data class ApiResponse(val success: Boolean, val error: String? = null)
 data class BackendPublicKeyResponse(val publicKey: String)
@@ -112,7 +112,7 @@ interface CardApi {
     ): Response<List<CardSummaryDTO>>
 
     @POST("/cards")
-    suspend fun createCard(@Header("Authorization") token: String): Response<CreateCardResponse>
+    suspend fun createCard(@Header("Authorization") token: String): Response<CreatedIdResponse>
 
     @PUT("/cards")
     suspend fun updatePublicKey(
@@ -179,7 +179,7 @@ interface CardApi {
     suspend fun createGame(
         @Header("Authorization") token: String,
         @Body request: GameUpsertRequest
-    ): Response<CreateCardResponse>
+    ): Response<CreatedIdResponse>
 
     @PUT("/games/{id}")
     suspend fun updateGame(
@@ -198,8 +198,8 @@ interface CardApi {
     suspend fun getAdminStats(@Header("Authorization") token: String): Response<AdminStatsResponse>
 
     @POST("/sign-sensitive")
-    suspend fun signSensitiveOperation(
+    suspend fun requestBackendSignedChipCommand(
         @Header("Authorization") token: String,
-        @Body req: SignSensitiveOperationRequest
-    ): SignSensitiveOperationResponse
+        @Body req: AuthorizeAdminChipCommandRequest
+    ): AuthorizeAdminChipCommandResponse
 }

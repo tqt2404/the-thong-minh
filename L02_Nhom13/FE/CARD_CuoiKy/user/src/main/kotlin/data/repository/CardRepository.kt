@@ -38,7 +38,7 @@ class CardRepository(private val api: CardApi) {
         isMonthlyPass: Boolean,
         message: String? = null,
         signature: String? = null
-    ): Result<GateActionResponse> = runCatching {
+    ): Result<CardBalanceActionResponse> = runCatching {
         api.gateEntry(GateActionRequest(cardId, feeCharged, isMonthlyPass, message, signature))
     }
 
@@ -46,7 +46,7 @@ class CardRepository(private val api: CardApi) {
         cardId: Int,
         message: String? = null,
         signature: String? = null
-    ): Result<GateActionResponse> = runCatching {
+    ): Result<CardBalanceActionResponse> = runCatching {
         api.gateExit(GateActionRequest(cardId = cardId, message = message, signature = signature))
     }
 
@@ -57,7 +57,7 @@ class CardRepository(private val api: CardApi) {
         months: Int,
         message: String,
         signature: String
-    ): Result<GateActionResponse> = runCatching {
+    ): Result<CardBalanceActionResponse> = runCatching {
         api.buyMonthlyPass(BuyMonthlyPassRequest(cardId, amount, expiredDate, months, message, signature))
     }
 

@@ -1,7 +1,6 @@
 package com.example
 
 import com.example.db.*
-import com.example.model.*
 import com.example.security.*
 import com.example.routes.*
 
@@ -18,7 +17,7 @@ fun main(args: Array<String>) {
 }
 
 fun Application.module() {
-    KeyUtil.generateKeyPairIfNotExists()
+    BackendRsaKeyUtil.ensureKeyPairExists()
     DatabaseFactory.init(environment.config)
     transaction {
         SchemaUtils.createMissingTablesAndColumns(

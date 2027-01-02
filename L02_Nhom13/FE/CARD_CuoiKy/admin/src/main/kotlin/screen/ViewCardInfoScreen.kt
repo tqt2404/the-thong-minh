@@ -1,6 +1,5 @@
 package screen
 
-import Navigator
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,14 +23,14 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Image as SkiaImage
 import ui.*
-import util.formatVnAmount
+import utils.formatVnAmount
 import utils.CardManager
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import javax.smartcardio.CommandAPDU
 
 @Composable
-fun ViewCardInfoScreen(navigator: Navigator) {
+fun ViewCardInfoScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var noInfoOnCard by remember { mutableStateOf<Boolean?>(null) }

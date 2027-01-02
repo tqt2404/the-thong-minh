@@ -70,7 +70,7 @@ data class GateActionRequest(
 )
 
 @Serializable
-data class GateActionResponse(
+data class CardBalanceActionResponse(
     val success: Boolean,
     val message: String,
     val balance: Long = 0L
@@ -170,9 +170,9 @@ interface CardApi {
     suspend fun getCardStatus(cardId: Int): CardStatusResponse
     suspend fun markPinLocked(cardId: Int, request: PinLockedRequest)
     suspend fun markPinChanged(cardId: Int, request: PinChangedRequest)
-    suspend fun gateEntry(request: GateActionRequest): GateActionResponse
-    suspend fun gateExit(request: GateActionRequest): GateActionResponse
-    suspend fun buyMonthlyPass(request: BuyMonthlyPassRequest): GateActionResponse
+    suspend fun gateEntry(request: GateActionRequest): CardBalanceActionResponse
+    suspend fun gateExit(request: GateActionRequest): CardBalanceActionResponse
+    suspend fun buyMonthlyPass(request: BuyMonthlyPassRequest): CardBalanceActionResponse
     suspend fun getActiveGames(): List<GameDTO>
     suspend fun playGame(gameId: Int, request: PlayGameRequest): PlayGameResponse
     suspend fun getCardHistory(cardId: Int): List<CardLogDTO>
@@ -220,21 +220,21 @@ class CardApiImpl(private val client: HttpClient, private val baseUrl: String) :
         }
     }
 
-    override suspend fun gateEntry(request: GateActionRequest): GateActionResponse {
+    override suspend fun gateEntry(request: GateActionRequest): CardBalanceActionResponse {
         return client.post("$baseUrl/gate/entry") {
             contentType(ContentType.Application.Json)
             setBody(request)
         }.body()
     }
 
-    override suspend fun gateExit(request: GateActionRequest): GateActionResponse {
+    override suspend fun gateExit(request: GateActionRequest): CardBalanceActionResponse {
         return client.post("$baseUrl/gate/exit") {
             contentType(ContentType.Application.Json)
             setBody(request)
         }.body()
     }
 
-    override suspend fun buyMonthlyPass(request: BuyMonthlyPassRequest): GateActionResponse {
+    override suspend fun buyMonthlyPass(request: BuyMonthlyPassRequest): CardBalanceActionResponse {
         return client.post("$baseUrl/monthly-pass/buy") {
             contentType(ContentType.Application.Json)
             setBody(request)

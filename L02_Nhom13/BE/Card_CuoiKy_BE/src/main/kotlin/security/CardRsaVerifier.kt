@@ -1,8 +1,7 @@
 package com.example.security
 
-import com.example.db.*
-import com.example.model.*
-
+import com.example.db.CardDAO
+import com.example.model.CardModel
 import io.ktor.http.HttpStatusCode
 import java.math.BigInteger
 import java.security.KeyFactory
@@ -18,27 +17,26 @@ sealed class CardVerifyResult {
     data class Fail(val status: HttpStatusCode, val error: String) : CardVerifyResult()
 }
 
-object SignatureUtil {
+object CardRsaVerifier {
 
-    // Chống phát lại (replay) trong cửa sổ timestamp 120s theo từng ngữ cảnh (context:signature)
+    // Chống phát lại (replay) theo từng phạm vi endpoint (replayScope:signature) trong cửa sổ hiệu lực
     private val usedSignatures = ConcurrentHashMap<String, Long>()
     private const val MAX_AGE_MS = 120_000L
 
     /**
-     * Gom toàn bộ kiểm tra bảo mật chung:
-     * 1. Tìm thẻ & kiểm tra trạng thái ACTIVE / publicKey.
-     * 2. Giải mã Base64 và verify chữ ký RSA (SHA1withRSA chuẩn JCA) của thẻ.
-     * 3. Kiểm tra đúng action prefix, số trường, cardId, timestamp còn hạn và chống replay.
+     * Xác thực hành động do thẻ ký bằng khóa RSA-1024 (chiều Card -> Backend):
+     * 1. Tìm thẻ, kiểm tra trạng thái ACTIVE (nếu yêu cầu) và khóa công khai đã khởi tạo.
+     * 2. Giải mã Base64 và kiểm tra chữ ký SHA1withRSA của thẻ.
+     * 3. Kiểm tra đúng tiền tố action, đúng số trường expectedParts, khớp cardId, timestamp trong biên ±120s và chống replay.
      */
-    fun verifySignedCardAction(
+    fun verifyCardSignedAction(
         cardId: Int,
         expectedAction: String,
         msgB64: String?,
         sigB64: String?,
         requireActive: Boolean = true,
-        minParts: Int = 3,
-        context: String = expectedAction.uppercase(),
-        consumeNonce: Boolean = true
+        expectedParts: Int = 3,
+        replayScope: String = expectedAction.uppercase()
     ): CardVerifyResult {
         val card = CardDAO.findById(cardId)
             ?: return CardVerifyResult.Fail(HttpStatusCode.NotFound, "Không tìm thấy thẻ")
@@ -49,47 +47,56 @@ object SignatureUtil {
             return CardVerifyResult.Fail(HttpStatusCode.BadRequest, "Thẻ chưa được khởi tạo")
         }
         if (msgB64.isNullOrBlank() || sigB64.isNullOrBlank()) {
-            println("[RSA] $context REJECTED: missing signature for card #$cardId")
+            println("[RSA] $replayScope REJECTED: missing signature for card #$cardId")
             return CardVerifyResult.Fail(HttpStatusCode.Unauthorized, "Thiếu chữ ký RSA của thẻ")
         }
         val msgBytes = runCatching { Base64.getDecoder().decode(msgB64) }.getOrNull()
         val sigBytes = runCatching { Base64.getDecoder().decode(sigB64) }.getOrNull()
-        if (msgBytes == null || sigBytes == null || !verifyCardSignature(card.publicKey, msgBytes, sigBytes)) {
-            println("[RSA] $context REJECTED: invalid signature for card #$cardId")
+        if (msgBytes == null || sigBytes == null || !verifyCardRsaSignature(card.publicKey, msgBytes, sigBytes)) {
+            println("[RSA] $replayScope REJECTED: invalid signature for card #$cardId")
             return CardVerifyResult.Fail(HttpStatusCode.Unauthorized, "Chữ ký RSA của thẻ không hợp lệ")
         }
         val parts = String(msgBytes, Charsets.UTF_8).split(":")
-        val tsIndex = minParts - 1
-        if (parts.size != minParts || parts[0] != expectedAction || parts[1] != cardId.toString() ||
+        val tsIndex = expectedParts - 1
+        if (parts.size != expectedParts || parts[0] != expectedAction || parts[1] != cardId.toString() ||
             !isTimestampFresh(parts[tsIndex])
         ) {
-            println("[RSA] $context REJECTED: message mismatch/expired for card #$cardId")
+            println("[RSA] $replayScope REJECTED: message mismatch/expired for card #$cardId")
             return CardVerifyResult.Fail(HttpStatusCode.BadRequest, "Dữ liệu ký không hợp lệ hoặc đã hết hạn")
         }
-        if (consumeNonce && !registerSignatureNonce(context, sigB64)) {
-            println("[RSA] $context REJECTED: replay detected for card #$cardId")
+        if (!tryRecordFreshSignature(replayScope, sigB64)) {
+            println("[RSA] $replayScope REJECTED: replay detected for card #$cardId")
             return CardVerifyResult.Fail(HttpStatusCode.Conflict, "Chữ ký giao dịch đã được sử dụng (chống replay)")
         }
         return CardVerifyResult.Ok(card, parts)
     }
 
-    private fun registerSignatureNonce(context: String, sigB64: String): Boolean {
+    private fun tryRecordFreshSignature(replayScope: String, sigB64: String): Boolean {
         val now = System.currentTimeMillis()
         if (usedSignatures.size > 1000) {
             usedSignatures.entries.removeIf { it.value < now }
         }
-        val key = "$context:$sigB64"
-        val prev = usedSignatures.putIfAbsent(key, now + MAX_AGE_MS + 10_000L)
-        return prev == null || prev < now
+        val key = "$replayScope:$sigB64"
+        val expiry = now + MAX_AGE_MS + 10_000L
+        var recorded = false
+        usedSignatures.compute(key) { _, prev ->
+            if (prev == null || prev < now) {
+                recorded = true
+                expiry
+            } else {
+                prev
+            }
+        }
+        return recorded
     }
 
     /**
-     * Xác thực chữ ký RSA (PKCS#1 v1.5 SHA-1) từ thẻ thông minh bằng JCA chuẩn.
-     * @param publicKeyStr Hex string format [2B expLen][exp][2B modLen][mod]
+     * Xác thực chữ ký RSA-1024 (PKCS#1 v1.5 SHA-1) từ thẻ thông minh bằng JCA chuẩn.
+     * @param cardPublicKeyHex Chuỗi hex theo định dạng thẻ [2B expLen][exp][2B modLen][mod]
      */
-    fun verifyCardSignature(publicKeyStr: String, message: ByteArray, signature: ByteArray): Boolean {
+    fun verifyCardRsaSignature(cardPublicKeyHex: String, message: ByteArray, signature: ByteArray): Boolean {
         return try {
-            val keyBytes = publicKeyStr.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val keyBytes = cardPublicKeyHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
             var pos = 0
 
             val expLen = ((keyBytes[pos].toInt() and 0xFF) shl 8) or (keyBytes[pos + 1].toInt() and 0xFF)

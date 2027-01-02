@@ -58,7 +58,7 @@ fun CreateCardScreen(navigator: Navigator) {
 
     LaunchedEffect(Unit) {
         try {
-            hasCardInfo = withContext(Dispatchers.IO) { !CardManager.isCardEmpty() }
+            hasCardInfo = withContext(Dispatchers.IO) { !CardManager.isCardBlank() }
         } catch (_: Exception) {
             hasCardInfo = false
         }
@@ -68,8 +68,6 @@ fun CreateCardScreen(navigator: Navigator) {
         when (val st = viewModel.state) {
             is CreateCardState.Success -> {
                 val newId = st.cardId
-                CardManager.isConnectedEmpty = false
-                CardManager.connectedDbId = newId
                 CardManager.connectedCardLabel = "Đang cắm: Thẻ #$newId${if (fullName.isNotBlank()) " — ${fullName.trim()}" else ""}"
                 isSuccessDialog = true
                 dialogMessage = "Tạo thẻ #$newId thành công! PIN mặc định là 123456 (khách hàng sẽ bắt buộc đổi PIN ở lần đăng nhập đầu tiên)."

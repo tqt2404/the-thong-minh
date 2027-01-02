@@ -1,7 +1,6 @@
 package com.example.security
 
-import com.example.db.*
-import com.example.model.*
+import com.example.model.Admin
 
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
